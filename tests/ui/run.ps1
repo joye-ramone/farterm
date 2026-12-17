@@ -8,7 +8,7 @@
 #   powershell -ExecutionPolicy Bypass -File tests\ui\run.ps1 -Far "C:\Program Files\Far Manager\Far.exe"
 #
 # The tests with Far need a Far.exe (-Far, or the FARTERM_TEST_FAR variable)
-# and the plugin built in out\FarTermQView; without them they are skipped.
+# and the plugin built in out\farterm; without them they are skipped.
 # Far runs with an empty profile of its own, made in the work folder.
 #
 # The test windows open behind the other windows and are never activated. The
@@ -82,12 +82,13 @@ function Test-Images([string]$A, [string]$B) {
 function New-FarSetup {
     if (-not $Far) { return $null }
     if (-not (Test-Path $Far)) { throw "Far not found: $Far" }
-    $plugin = "$repo\out\FarTermQView"
-    if (-not (Test-Path "$plugin\FarTermQView.dll")) { return $null }
+    $plugin = "$repo\out\farterm"
+    if (-not (Test-Path "$plugin\farterm.dll")) { return $null }
     $prof = "$WorkDir\far-profile"
     $command = "`"$Far`" -s `"$prof`" `"$prof`" `"$WorkDir\pictures`" `"$WorkDir\other`""
     $fresh = -not (Test-Path "$prof\generalconfig.db")
     New-Item -ItemType Directory -Force "$prof\Plugins", "$WorkDir\pictures", "$WorkDir\other" | Out-Null
+    if (Test-Path "$prof\Plugins\FarTermQView") { Remove-Item "$prof\Plugins\FarTermQView" -Recurse -Force }   # the plugin's name before v0.1.2
     Copy-Item $plugin "$prof\Plugins" -Recurse -Force
     # The picture is orange, a colour no console text has, with a white disc.
     Add-Type -AssemblyName System.Drawing
@@ -274,7 +275,7 @@ $tests['message: nothing could be started'] = {
 
 $tests['far: picture under a dialog repaints the same'] = {
     $farCmd = New-FarSetup
-    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\FarTermQView' }
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
     $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
     $t = '{CLIENT:1089:595}{SLEEP:1500}{DOWN}{CTRL:81}{SLEEP:2000}{SHOT:5}{F7}{SLEEP:900}{SHOT:1}{REPAINT}{SLEEP:300}{SHOT:2}{ESC}{SLEEP:600}' +
          '{UP}{DOWN}{SLEEP:1500}{SHOT:3}{REPAINT}{SLEEP:300}{SHOT:4}{CTRL:81}{SLEEP:500}{F10}{SLEEP:500}{ENTER}{SLEEP:800}'
@@ -290,13 +291,41 @@ $tests['far: picture under a dialog repaints the same'] = {
 
 $tests['far: started from cmd, its screen stays out of history'] = {
     $farCmd = New-FarSetup
-    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\FarTermQView' }
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
     Write-File 'runfar.cmd' "@echo off`r`n$farCmd`r`n"
     $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
     $t = '{CLIENT:1089:595}{SLEEP:500}type nl.txt{ENTER}{SLEEP:800}.\runfar.cmd{ENTER}{SLEEP:4000}{F10}{SLEEP:600}{ENTER}{SLEEP:2000}{WHEELUP:6:300:300}{SLEEP:300}' + $select + '1}'
     $r = Invoke-Drive 'farcmd' $ini $t -Clip
     $script:last = $r
     Test-WholeLines (Get-Clip $r 1) 8
+}
+
+# Needs the plugin: it tells farterm whether the panels are up.
+$tests['far: history hides under the panels and scrolls with them off'] = {
+    $farCmd = New-FarSetup
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
+    $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
+    $copy = '{CLIPSET:1}{SDRAG:4:34:1075:585}{CTRLSHIFT:67}{CLIPOUT:'   # Far takes the mouse: Shift selects
+    $t = '{CLIENT:1089:595}{SLEEP:1500}type ' + "$WorkDir\nl.txt" + '{ENTER}{SLEEP:2000}' +
+         '{WHEELUP:6:1085:300}{SLEEP:400}{SHOT:1}' + $copy + '1}' +                    # panels up: the wheel on the strip finds no history
+         '{CTRL:79}{SLEEP:800}{WHEELUP:6:300:300}{SLEEP:400}{SHOT:2}' + $copy + '2}' +  # panels off: the wheel scrolls back
+         '{SHIFT:33}{SLEEP:400}{SHOT:3}' + $copy + '3}' +                              # ...and Shift+PgUp a page more
+         '{CTRL:79}{SLEEP:800}{SHOT:4}' + $copy + '4}' +                               # panels up again: the screen, no history
+         '{F10}{SLEEP:600}{ENTER}{SLEEP:1500}'
+    $r = Invoke-Drive 'farscroll' $ini $t -Clip -StartWaitMs 3500
+    $script:last = $r
+    $one = (Get-Clip $r 1) -join "`n"
+    if ($one -match 'abcdefgh' -or $one -notmatch 'a_picture') { return "with the panels up the window shows: [$($one.Substring(0, [Math]::Min(200, $one.Length)))]" }
+    # Far keeps its clock in the top right corner, over the output: the line there is not whole.
+    $whole = '^L(\d\d) (\d\dabcdefgh){13} END\1$'
+    $two = Get-Clip $r 2
+    if (@($two -match $whole).Count -lt 8) { return 'with the panels off, after the wheel: ' + (($two | Select-Object -First 3) -join ' | ') }
+    if (($two -join "`n") -notmatch '(?m)^L4[0-4] ') { return 'with the panels off the wheel did not scroll back: ' + (($two | Select-Object -First 2) -join ' | ') }
+    $three = Get-Clip $r 3
+    if (@($three -match $whole).Count -lt 8) { return 'with the panels off, after Shift+PgUp: ' + (($three | Select-Object -First 3) -join ' | ') }
+    if (($three -join "`n") -notmatch '(?m)^L2\d ') { return 'Shift+PgUp did not page back: ' + (($three | Select-Object -First 2) -join ' | ') }
+    $four = (Get-Clip $r 4) -join "`n"
+    if ($four -match 'abcdefgh' -or $four -notmatch 'a_picture') { return "with the panels up again the window shows: [$($four.Substring(0, [Math]::Min(200, $four.Length)))]" }
 }
 
 # --- run -------------------------------------------------------------------------------------------------------

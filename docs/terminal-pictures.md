@@ -6,7 +6,7 @@ Status: **set aside.** Nothing here is built. This note keeps what was found on
 ## The question
 
 farterm shows pictures through a sequence of its own, `OSC 9999`, which only
-the Far Quick View plugin sends. Other programs draw pictures in a terminal
+the Far plugin sends. Other programs draw pictures in a terminal
 with one of three public protocols. Should farterm understand them?
 
 | Protocol | Carried in | Sent by |
@@ -19,7 +19,7 @@ with one of three public protocols. Should farterm understand them?
 
 Mostly Linux tools, reached from Windows over ssh or in WSL:
 
-- file manager previews: `yazi`, `ranger`, `lf` - what the Quick View plugin
+- file manager previews: `yazi`, `ranger`, `lf` - what the Far plugin
   already does for Far;
 - `fzf` previews through `chafa`;
 - logos of `fastfetch` and `neofetch`;
@@ -35,7 +35,7 @@ set aside.
 ## What the console host lets through
 
 Everything a program writes passes the Windows console host before farterm
-sees it, and the host decides what survives. Measured with `conpty-probe.ps1`
+sees it, and the host decides what survives. Measured with [conpty-probe.ps1](conpty-probe.ps1), beside this file,
 on Windows 11 build 26300.10251 (`conhost.exe` 10.0.26100.10248):
 
 | Sent by the program | Reached the terminal |
@@ -48,7 +48,7 @@ on Windows 11 build 26300.10251 (`conhost.exe` 10.0.26100.10248):
 Announcing sixel support in the answer to "what are you" (`CSI ? 61 ; 4 c`)
 changed nothing: this console host did not even ask during the run.
 
-To repeat it: `powershell -ExecutionPolicy Bypass -File conpty-probe.ps1 -OutDir <folder>`
+To repeat it: `powershell -ExecutionPolicy Bypass -File docs\conpty-probe.ps1 -OutDir <folder>`
 and look for `GH`, `IJ` and `K...L` in the output of the first run. Letters
 with nothing between them mean the sequence was dropped.
 

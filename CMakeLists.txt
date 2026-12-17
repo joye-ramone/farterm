@@ -111,8 +111,9 @@ if(FARTERM_BUILD_TESTS)
     add_test(NAME terminal COMMAND farterm_tests)
 endif()
 
-# --- FarTermQView: Far Manager plugin that asks farterm to show pictures in the
-# Quick View panel. Needs Far's plugin SDK header (plugin.hpp); skipped without it.
+# --- farterm.dll: the Far Manager plugin, farterm's side inside Far (pictures in
+# the Quick View panel, history under the panels). Needs Far's plugin SDK header
+# (plugin.hpp); skipped without it.
 # Point FAR_SDK_DIR at the folder holding plugin.hpp if it is not found.
 find_path(FAR_SDK_DIR plugin.hpp
     HINTS
@@ -123,23 +124,29 @@ find_path(FAR_SDK_DIR plugin.hpp
     NO_DEFAULT_PATH
 )
 if(FAR_SDK_DIR)
-    add_library(FarTermQView SHARED
-        plugin/farterm_qview.cpp
-        plugin/farterm_qview.def
-        plugin/farterm_qview.rc
+    add_library(farterm_plugin SHARED
+        far/plugin/farterm_plugin.cpp
+        far/plugin/farterm_plugin.def
+        far/plugin/farterm_plugin.rc
     )
-    target_include_directories(FarTermQView SYSTEM PRIVATE ${FAR_SDK_DIR})
-    target_include_directories(FarTermQView PRIVATE ${CMAKE_BINARY_DIR}/generated) # version.h
-    target_compile_definitions(FarTermQView PRIVATE
+    target_include_directories(farterm_plugin SYSTEM PRIVATE ${FAR_SDK_DIR})
+    target_include_directories(farterm_plugin PRIVATE ${CMAKE_BINARY_DIR}/generated) # version.h
+    target_compile_definitions(farterm_plugin PRIVATE
         UNICODE _UNICODE NOMINMAX _HAS_EXCEPTIONS=0
     )
-    target_compile_options(FarTermQView PRIVATE /W4 /utf-8 /EHs-c- /GR-)
-    target_link_options(FarTermQView PRIVATE /OPT:REF /OPT:ICF)
-    target_link_libraries(FarTermQView PRIVATE kernel32)
-    set_target_properties(FarTermQView PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/out/FarTermQView"
+    target_compile_options(farterm_plugin PRIVATE /W4 /utf-8 /EHs-c- /GR-)
+    target_link_options(farterm_plugin PRIVATE /OPT:REF /OPT:ICF)
+    target_link_libraries(farterm_plugin PRIVATE kernel32)
+    # The file is farterm.dll, in a folder of its own to copy into Far's Plugins.
+    # Its import library and symbols keep the target's name: farterm.exe is built
+    # in the same folders.
+    set_target_properties(farterm_plugin PROPERTIES
+        OUTPUT_NAME farterm
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/out/farterm"
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+        ARCHIVE_OUTPUT_NAME farterm_plugin
+        PDB_NAME farterm_plugin
     )
 else()
-    message(STATUS "Far plugin SDK (plugin.hpp) not found - FarTermQView will not be built")
+    message(STATUS "Far plugin SDK (plugin.hpp) not found - farterm.dll, the Far plugin, will not be built")
 endif()

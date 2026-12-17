@@ -1,7 +1,7 @@
-// FarTermQView - Far Manager plugin: shows pictures in the Quick View panel
-// (Ctrl+Q) when Far runs inside farterm.
+// farterm.dll - the Far Manager plugin: farterm's side inside Far. It does
+// nothing unless Far runs in farterm.
 //
-// It draws nothing itself. Whenever the Quick View panel holds an image file,
+// It shows pictures in the Quick View panel (Ctrl+Q). It draws nothing itself. Whenever the Quick View panel holds an image file,
 // it tells the terminal which file and which cells:
 //
 //     OSC 9999 ; img ; col ; row ; cols ; rows ; path ST
@@ -10,6 +10,14 @@
 // The terminal lays the picture over those cells and takes it away wherever Far
 // later draws something else there, so dialogs, menus, Ctrl+O and the viewer
 // need no handling here.
+//
+// It also tells the terminal what its history is to Far at the moment:
+//
+//     OSC 9999 ; scroll ; 0 ST    Far's own screen fills the window (panels, editor, a dialog)
+//     OSC 9999 ; scroll ; 1 ST    the panels are off: the screen is the end of the output
+//
+// With 0 the terminal shows no history and no scrollbar; with 1 the wheel and
+// Shift+PgUp scroll the history instead of going to Far.
 
 #include <plugin.hpp>
 
@@ -29,6 +37,7 @@ bool              g_enabled = false; // running inside farterm
 bool              g_queued = false;  // an evaluation is waiting in Far's queue
 bool              g_force = false;   // send even if nothing seems to have changed
 std::wstring      g_shown;           // the request the terminal has now; empty = no image
+int               g_scroll = -1;     // what the terminal was told about its history; -1 = nothing yet
 
 // Formats WIC can open on a stock Windows 11 (some through Store codecs).
 const wchar_t* const kImageExtensions[] = {
@@ -108,7 +117,27 @@ bool wanted_request(std::wstring& request) {
     return true;
 }
 
+// Whether Far shows the output and nothing over it: the panels window on top,
+// both panels hidden.
+bool output_shown() {
+    WindowType window{};
+    window.StructSize = sizeof(window);
+    if (!g_far.AdvControl(&kPluginGuid, ACTL_GETWINDOWTYPE, 0, &window) || window.Type != WTYPE_PANELS) return false;
+    for (const HANDLE panel : {PANEL_ACTIVE, PANEL_PASSIVE}) {
+        PanelInfo info{};
+        info.StructSize = sizeof(info);
+        if (!g_far.PanelControl(panel, FCTL_GETPANELINFO, 0, &info) || (info.Flags & PFLAGS_VISIBLE)) return false;
+    }
+    return true;
+}
+
 void evaluate() {
+    const int scroll = output_shown() ? 1 : 0;
+    if (scroll != g_scroll) {
+        send(scroll ? L"scroll;1" : L"scroll;0");
+        g_scroll = scroll;
+    }
+
     std::wstring request;
     if (!wanted_request(request)) return;
     const bool force = g_force;
@@ -133,8 +162,8 @@ void WINAPI GetGlobalInfoW(GlobalInfo* info) {
     info->MinFarVersion = FARMANAGERVERSION;
     info->Version = MAKEFARVERSION(FARTERM_VERSION_MAJOR, FARTERM_VERSION_MINOR, FARTERM_VERSION_PATCH, FARTERM_VERSION_BUILD, VS_RELEASE);
     info->Guid = kPluginGuid;
-    info->Title = L"FarTermQView";
-    info->Description = L"Pictures in the Quick View panel when Far runs in farterm";
+    info->Title = L"farterm";
+    info->Description = L"For Far in the farterm terminal: pictures in Quick View, history when the panels are off";
     info->Author = L"farterm";
 }
 
@@ -142,6 +171,7 @@ void WINAPI SetStartupInfoW(const PluginStartupInfo* info) {
     g_far = *info;
     wchar_t value[8];
     g_enabled = GetEnvironmentVariableW(L"FARTERM", value, 8) > 0;
+    evaluate_later(); // the first word about the history, once Far is up
 }
 
 void WINAPI GetPluginInfoW(PluginInfo* info) {
@@ -180,4 +210,5 @@ intptr_t WINAPI ProcessSynchroEventW(const ProcessSynchroEventInfo* info) {
 
 void WINAPI ExitFARW(const ExitInfo*) {
     if (g_enabled && !g_shown.empty()) send(L"clr");
+    if (g_enabled && g_scroll >= 0) send(L"scroll"); // takes the word back
 }

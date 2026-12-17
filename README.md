@@ -51,7 +51,7 @@ Windows. Windows 10 before 1809 has no ConPTY and cannot run it.
 - True colour, bold, italic, underline, strike-through, wide characters, colour
   emoji and font fallback.
 - Zoom with `Ctrl`+wheel; per-monitor DPI.
-- Pictures in Far's Quick View panel (with the plugin in `plugin/`).
+- Pictures in Far's Quick View panel (with the plugin in `far/plugin/`).
 - Progress of a long job as a line in its tab and on the taskbar button.
 - A new tab starts in the folder the active tab's program is in.
 - The taskbar icon is the icon of the program in the active tab.
@@ -73,7 +73,7 @@ The compiler flags are `/W4 /utf-8`, exceptions and RTTI off, static runtime
 
 The Far plugin is built as well if the Far plugin SDK header `plugin.hpp` is
 found. Point the `FARSDK` environment variable at the folder that holds it; the
-result is `out\FarTermQView\FarTermQView.dll`.
+result is `out\farterm\farterm.dll`.
 
 The version in `farterm.exe`'s Properties comes from git: the newest `v` tag,
 plus the number of commits since it (`0.1.0-3-g1a2b3c4`). Nothing is edited for
@@ -106,8 +106,8 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The zip holds `farterm.exe`, `farterm.example.ini`, the `FarTermQView` plugin
-folder, the Far patch, this file and the licence. The plugin is compiled
+The zip holds `farterm.exe`, `farterm.example.ini`, the plugin folder
+`farterm`, the Far patch, this file and the licence. The plugin is compiled
 against the Far build named in the workflow (`FAR_SDK_REF`) and needs that
 build of Far or a newer one.
 
@@ -171,7 +171,7 @@ Every key goes to the program in the tab, except these:
 | `Ctrl+Shift+R` | name the tab (`Enter` keeps the name, `Esc` does not; an empty name gives the tab its own title back) |
 | `Ctrl+Shift+F` | search: type the text; `Enter` or `F3` goes to the match before, `Shift+Enter` or `Shift+F3` to the one after, `Esc` ends |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | copy the selection / paste |
-| `Shift+PgUp` / `Shift+PgDn` | page through history (not in full-screen programs) |
+| `Shift+PgUp` / `Shift+PgDn` | page through history (not in full-screen programs; in Far, with the panels off) |
 | `Ctrl`+wheel | zoom |
 
 While text is selected, `Enter`, `Ctrl+C` or `Ctrl+Ins` copy it and `Esc` drops
@@ -192,7 +192,8 @@ it.
 - The strip at the right edge is the scrollbar.
 - The wheel scrolls the history. A program that asked for the mouse gets the
   wheel itself (Far, vim); a full-screen program that did not (`less`, `man`)
-  gets it as arrow keys.
+  gets it as arrow keys. In Far with the plugin, the wheel scrolls the history
+  while the panels are off (see "History under Far").
 
 ### Messages
 
@@ -206,10 +207,12 @@ stands for the last button; the first letter of a button presses it. Or click.
 
 Far runs unmodified. Two optional pieces make it better.
 
-### The Quick View plugin
+### The Far plugin
 
-`plugin/farterm_qview.cpp` builds `FarTermQView.dll`. Copy the folder
-`out\FarTermQView` into Far's `Plugins` folder. When the Quick View panel
+`far/plugin/farterm_plugin.cpp` builds `farterm.dll`, the Far plugin. Copy the
+folder `out\farterm` (`farterm` in the release zip) into Far's `Plugins`
+folder. Before v0.1.2 the plugin was `FarTermQView`: delete that folder from
+`Plugins`, Far must not find both. When the Quick View panel
 (`Ctrl+Q`) holds an image file, the picture is shown in the panel.
 
 The plugin draws nothing. It tells the terminal which file and which cells:
@@ -232,13 +235,38 @@ farterm does for its children.
 
 ### The resize patch
 
-`far-patch/no-console-sync-under-pseudoconsole.patch` is a small change to Far's
+`far/patch/no-console-sync-under-pseudoconsole.patch` is a small change to Far's
 source (`far/console.cpp`, `far/console.hpp`, `far/desktop.cpp`): when Far runs
 under a pseudoconsole, it no longer tries to bring the console buffer and
 window in line after a resize. There is no real console window to adjust in
 that case, and the attempt disturbed the redraw after the window changed size.
 Apply it to a Far 3 source tree and rebuild Far. Without it Far still works;
 resizing is less clean.
+
+### History under Far
+
+Far runs on the same screen as a shell, so the output of a command run from
+Far goes into farterm's history like any other. With the plugin installed:
+
+- **Panels up** (or the editor, the viewer, a dialog): the window is Far's own
+  screen. No history is shown, there is no scrollbar thumb, and the wheel and
+  `Shift+PgUp` go to Far.
+- **Panels off** (`Ctrl+O`): the screen is the end of the output and the
+  history continues it. The scrollbar is back, and the wheel and
+  `Shift+PgUp` / `Shift+PgDn` scroll the history. Any key returns to the end.
+
+The plugin tells the terminal which of the two it is, after every key or click:
+
+```
+OSC 9999 ; scroll ; 0 ST    Far's own screen fills the window
+OSC 9999 ; scroll ; 1 ST    the panels are off
+```
+
+The word counts only while the program takes the mouse, so it ends with Far.
+Without the plugin the history stays reachable by the scrollbar and search
+only, panels up or not. Far's own way to scroll (`Ctrl+Alt+Up` and the like)
+moves the console window inside a larger console buffer; under a terminal the
+buffer is the window, so it does nothing.
 
 ### What Far reports and farterm uses
 
@@ -284,11 +312,10 @@ make farterm call on a server of the sender's choosing.
 | `src/config.*` | The ini file. |
 | `src/farterm.rc`, `src/farterm.ico` | The icon and the version information. `tools/make-icon.ps1` draws the icon. |
 | `tests/` | The tests: `unit/` without a window, `ui/` with real windows. |
-| `docs/` | Notes for later: free code signing, standard picture protocols. |
-| `plugin/` | The Far Quick View plugin. |
-| `far-patch/` | The optional patch to Far. |
+| `docs/` | Notes for later: free code signing, standard picture protocols. `conpty-probe.ps1` there shows what a console host does with given sequences on the way through ConPTY. |
+| `far/plugin/` | The Far plugin `farterm.dll`: pictures in Quick View, what the history is to Far. |
+| `far/patch/` | The optional patch to Far (`far-patch` in the release zip). |
 | `third_party/libvterm` | libvterm 0.3.3, unmodified (MIT licence). |
-| `conpty-probe.ps1` | A script that shows what a console host does with given sequences on the way through ConPTY. |
 
 Some points that are not obvious from the code layout:
 
@@ -345,4 +372,4 @@ summary of draw and key-to-frame times there when the window closes.
 
 farterm is under the MIT licence; see [LICENSE](LICENSE). The bundled libvterm
 has its own, also MIT, in `third_party/libvterm/LICENSE`. The patch in
-`far-patch/` is a change to Far Manager's source and falls under Far's licence.
+`far/patch/` is a change to Far Manager's source and falls under Far's licence.

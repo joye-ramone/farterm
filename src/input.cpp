@@ -272,9 +272,10 @@ void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp) {
 
     // Shift+PgUp/PgDn page through history, and only while the application is
     // not full-screen (no mouse reporting, no alternate screen). Far enables
-    // mouse input, so it receives these keys too.
-    if (down && (vk == VK_PRIOR || vk == VK_NEXT) && shift && !ctrl && !alt && !s.term.mouse_reporting() &&
-        !s.term.alt_screen()) {
+    // mouse input, so it receives these keys too - unless its plugin said the
+    // panels are off and the history continues the screen.
+    if (down && (vk == VK_PRIOR || vk == VK_NEXT) && shift && !ctrl && !alt && !s.term.history_hidden() &&
+        (!s.term.mouse_reporting() || s.term.scrolls_history())) {
         const int page = std::max(1, s.term.rows() - 1);
         s.term.scroll_lines(vk == VK_PRIOR ? page : -page);
         redraw_if_dirty(app);
@@ -572,7 +573,8 @@ void on_mouse_wheel(App& app, WPARAM wp, LPARAM lp) {
         s.pty.write(keys.data(), keys.size());
         return;
     }
-    if (!s.term.mouse_reporting() || (app.renderer.in_scrollbar(pt.x, pt.y) && shown_history(s) > 0)) {
+    if (!s.term.mouse_reporting() || s.term.scrolls_history() ||
+        (app.renderer.in_scrollbar(pt.x, pt.y) && shown_history(s) > 0)) {
         s.term.scroll_lines(notches * kWheelLines); // wheel up = back in history
         redraw_if_dirty(app);
         return;

@@ -124,9 +124,9 @@ One application covers one project; Fire needs its own.
 
 ## What is already in place
 
-- **Version data.** `farterm.exe` and `FarTermQView.dll` both carry product
+- **Version data.** `farterm.exe` and the Far plugin `farterm.dll` both carry product
   name `farterm` and the same product version, taken from the git tag
-  (`src/farterm.rc`, `plugin/farterm_qview.rc`). SignPath requires this and
+  (`src/farterm.rc`, `far/plugin/farterm_plugin.rc`). SignPath requires this and
   checks it.
 - **The workflow.** `.github/workflows/build.yml` has the steps "Sign the
   release files" and "Package the signed files". They run only for a `v*` tag
@@ -154,7 +154,7 @@ One application covers one project; Fire needs its own.
        <pe-file path="farterm.exe" product-name="farterm" product-version="${version}">
          <authenticode-sign/>
        </pe-file>
-       <pe-file path="FarTermQView/FarTermQView.dll" product-name="farterm" product-version="${version}">
+       <pe-file path="farterm/farterm.dll" product-name="farterm" product-version="${version}">
          <authenticode-sign/>
        </pe-file>
      </zip-file>

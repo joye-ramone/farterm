@@ -579,6 +579,58 @@ void test_picture_requests() {
     CHECK(!x.t.take_image_command(cmd));
 }
 
+// What Far's plugin says about the history, and that it counts only while the
+// program takes the mouse.
+void test_scroll_hint() {
+    Term x(40, 5);
+    for (int i = 0; i < 12; ++i) {
+        char buf[16];
+        std::snprintf(buf, sizeof buf, "line%02d\r\n", i);
+        x.feed(buf);
+    }
+    TextMatch m;
+    x.feed("\x1b]9999;scroll;0\x1b\\");
+    CHECK(!x.t.history_hidden()); // no mouse taken: the word does not count yet
+    x.t.scroll_lines(3);
+    CHECK_EQ(x.t.scroll_offset(), 3);
+
+    x.feed("\x1b[?1000h"); // the program takes the mouse: its screen is the whole window
+    CHECK(x.t.history_hidden());
+    CHECK(!x.t.scrolls_history());
+    CHECK_EQ(x.t.scroll_offset(), 0);
+    x.t.scroll_lines(3);
+    CHECK_EQ(x.t.scroll_offset(), 0);
+    CHECK(!x.t.find(u32("line00"), -1, -1, true, m));
+
+    x.feed("\x1b]9999;scroll;1\x1b\\"); // panels off: the history continues the screen
+    CHECK(!x.t.history_hidden());
+    CHECK(x.t.scrolls_history());
+    x.t.scroll_lines(3);
+    CHECK_EQ(x.t.scroll_offset(), 3);
+    CHECK(x.t.find(u32("line00"), -1, -1, true, m));
+
+    x.feed("\x1b]9999;scroll;0\x1b\\"); // panels back: the view returns to the screen
+    CHECK(x.t.history_hidden());
+    CHECK_EQ(x.t.scroll_offset(), 0);
+
+    x.feed("\x1b[?1000l"); // the program is gone, or runs another: a shell's rules again
+    CHECK(!x.t.history_hidden());
+    CHECK(!x.t.scrolls_history());
+    x.t.scroll_lines(3);
+    CHECK_EQ(x.t.scroll_offset(), 3);
+
+    x.feed("\x1b[?1000h\x1b]9999;scroll\x1b\\"); // the word is taken back
+    CHECK(!x.t.history_hidden());
+    CHECK(!x.t.scrolls_history());
+    x.feed("\x1b]9999;scroll;7\x1b\\"); // not a word that is known
+    CHECK(!x.t.history_hidden());
+    CHECK(!x.t.scrolls_history());
+
+    x.feed("\x1b]9999;scroll;1\x1b\\\x1b[?1049h"); // the alternate screen has no history, whatever was said
+    CHECK(x.t.history_hidden());
+    CHECK(!x.t.scrolls_history());
+}
+
 void test_mouse_reports() {
     Term x(80, 25);
     CHECK(!x.t.mouse_reporting());
@@ -696,6 +748,7 @@ const TestCase kTests[] = {
     {"progress report", test_progress_report},
     {"folder report", test_folder_report},
     {"picture requests", test_picture_requests},
+    {"scroll hint", test_scroll_hint},
     {"mouse reports", test_mouse_reports},
     {"focus reports", test_focus_reports},
     {"damage", test_damage},

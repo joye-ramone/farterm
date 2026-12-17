@@ -412,7 +412,7 @@ void Terminal::row_text(int total_row, std::vector<uint32_t>& text, std::vector<
 
 bool Terminal::find(const std::u32string& needle, int from_row, int from_col, bool backward, TextMatch& out) const {
     const int total = total_rows();
-    const int low = alt_screen_ ? history_size() : 0; // history cannot be shown under a full-screen program
+    const int low = history_hidden() ? history_size() : 0; // history cannot be shown under a full-screen program
     if (needle.empty() || total <= low) return false;
     std::vector<uint32_t> want;
     for (const char32_t cp : needle) want.push_back(fold_case(static_cast<uint32_t>(cp)));
@@ -517,8 +517,9 @@ void Terminal::get_cell(int view_row, int col, CellView& out) const {
 }
 
 void Terminal::scroll_lines(int lines) {
-    // The alternate screen has no history: a full-screen program is not scrolled away from.
-    const int max_offset = alt_screen_ ? 0 : static_cast<int>(scrollback_.size());
+    // A full-screen program is not scrolled away from: the alternate screen has
+    // no history, and Far with its panels up asked for none.
+    const int max_offset = history_hidden() ? 0 : static_cast<int>(scrollback_.size());
     const int next = std::clamp(scroll_offset_ + lines, 0, max_offset);
     if (next != scroll_offset_) {
         scroll_offset_ = next;
@@ -743,6 +744,15 @@ void Terminal::parse_image_osc() {
         image_cmd_pending_ = true;
         return;
     }
+    if (s.compare(0, 6, "scroll") == 0) { // "scroll;0", "scroll;1"; anything else takes the word back
+        const int hint = s == "scroll;1" ? 1 : (s == "scroll;0" ? 0 : -1);
+        if (hint != scroll_hint_) {
+            scroll_hint_ = hint;
+            if (history_hidden()) scroll_offset_ = 0;
+            damage_all_ = true; // the scrollbar comes or goes
+        }
+        return;
+    }
     if (s.compare(0, 4, "img;") != 0) return;
 
     ImageCommand cmd;
@@ -800,6 +810,10 @@ int Terminal::on_settermprop(VTermProp prop, VTermValue* val, void* user) {
         break;
     case VTERM_PROP_MOUSE:
         self->mouse_mode_ = val->number;
+        if (self->scroll_hint_ >= 0) { // what the program said about the history starts or stops counting
+            if (self->history_hidden()) self->scroll_offset_ = 0;
+            self->damage_all_ = true;
+        }
         break;
     case VTERM_PROP_ALTSCREEN:
         self->alt_screen_ = val->boolean != 0;

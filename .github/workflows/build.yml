@@ -64,8 +64,8 @@ jobs:
           $dir = 'farterm-windows-x64'
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item out/farterm.exe, farterm.example.ini, README.md, LICENSE $dir
-          Copy-Item out/FarTermQView $dir -Recurse
-          Copy-Item far-patch $dir -Recurse
+          Copy-Item out/farterm $dir -Recurse
+          Copy-Item far/patch "$dir/far-patch" -Recurse
           Compress-Archive -Path "$dir/*" -DestinationPath farterm-windows-x64.zip -Force
           $version = (Get-Item out/farterm.exe).VersionInfo.ProductVersion
           "version: $version"
@@ -103,7 +103,7 @@ jobs:
         if: steps.sign.outcome == 'success'
         shell: pwsh
         run: |
-          foreach ($file in 'signed/farterm.exe', 'signed/FarTermQView/FarTermQView.dll') {
+          foreach ($file in 'signed/farterm.exe', 'signed/farterm/farterm.dll') {
             $signature = Get-AuthenticodeSignature $file
             "$file : $($signature.Status), $($signature.SignerCertificate.Subject)"
             if ($signature.Status -ne 'Valid') { throw "not signed: $file" }

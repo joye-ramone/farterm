@@ -3,4 +3,4 @@
 /out/
 
 # The patched Far binary; the patch itself is tracked
-/far-patch/Far.exe
+/far/patch/Far.exe

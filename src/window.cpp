@@ -41,7 +41,7 @@ void show_active_tab(App& app) {
 
 // History that can be scrolled to: none on the alternate screen.
 int shown_history(const Session& s) {
-    return s.term.alt_screen() ? 0 : s.term.history_size();
+    return s.term.history_hidden() ? 0 : s.term.history_size();
 }
 
 // Rows [first, end) of the active tab.
@@ -125,6 +125,18 @@ static SIZE window_size_for(HWND hwnd, int w, int h) {
 void grid_size(App& app, int& cols, int& rows) {
     RECT rc{};
     GetClientRect(app.hwnd, &rc);
+    if (IsIconic(app.hwnd)) {
+        // A minimized window has no client area. A program started in it now
+        // would get a grid two cells wide and wrap whatever it prints first
+        // into the history: use the area the window has when it is back.
+        WINDOWPLACEMENT placement{};
+        placement.length = sizeof(placement);
+        if (GetWindowPlacement(app.hwnd, &placement)) {
+            const SIZE frame = window_size_for(app.hwnd, 0, 0);
+            rc.right = placement.rcNormalPosition.right - placement.rcNormalPosition.left - frame.cx;
+            rc.bottom = placement.rcNormalPosition.bottom - placement.rcNormalPosition.top - frame.cy;
+        }
+    }
     cols = std::max(2, (static_cast<int>(rc.right) - app.renderer.scrollbar_width()) / app.renderer.cell_width());
     rows = std::max(1, (static_cast<int>(rc.bottom) - app.renderer.bar_height()) / app.renderer.cell_height());
 }

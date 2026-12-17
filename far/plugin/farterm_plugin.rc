@@ -1,4 +1,4 @@
-// Version information of FarTermQView.dll: the same product name and version as farterm.exe.
+// Version information of farterm.dll, the Far plugin: the same product name and version as farterm.exe.
 #include <winver.h>
 
 #include "version.h"
@@ -16,12 +16,12 @@ BEGIN
     BEGIN
         BLOCK "040904B0" // English (United States), Unicode
         BEGIN
-            VALUE "FileDescription", "farterm Quick View plugin for Far Manager"
+            VALUE "FileDescription", "farterm plugin for Far Manager"
             VALUE "ProductName", "farterm"
             VALUE "FileVersion", FARTERM_VERSION_TEXT
             VALUE "ProductVersion", FARTERM_VERSION_TEXT
-            VALUE "InternalName", "FarTermQView"
-            VALUE "OriginalFilename", "FarTermQView.dll"
+            VALUE "InternalName", "farterm"
+            VALUE "OriginalFilename", "farterm.dll"
             VALUE "LegalCopyright", "MIT licence"
             VALUE "Comments", "https://github.com/joye-ramone/farterm"
         END

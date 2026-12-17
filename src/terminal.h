@@ -136,6 +136,17 @@ public:
     // True while the application asked for mouse reports (Far always does).
     bool mouse_reporting() const { return mouse_mode_ != VTERM_PROP_MOUSE_NONE; }
     bool alt_screen() const { return alt_screen_; }
+
+    // A program that takes the mouse may say what the history is to it
+    // (OSC 9999;scroll;N - Far's plugin does): 0, the whole window is its own
+    // screen and the history has no place in it (Far with panels); 1, the screen
+    // continues the history, which the wheel should scroll (Far with the panels
+    // off). The word counts only while the program takes the mouse, so it cannot
+    // outlive the program.
+    // The history is not shown, scrolled to or searched.
+    bool history_hidden() const { return alt_screen_ || (mouse_reporting() && scroll_hint_ == 0); }
+    // The wheel and Shift+PgUp are the history's although the program takes the mouse.
+    bool scrolls_history() const { return !alt_screen_ && mouse_reporting() && scroll_hint_ == 1; }
     void mouse_move(int row, int col, VTermModifier mods);
     void mouse_button(int button, bool pressed, VTermModifier mods);
     void focus(bool gained);
@@ -202,6 +213,7 @@ private:
     std::deque<HistoryLine> scrollback_;
     size_t                  max_scrollback_ = 10000;
     int                     scroll_offset_ = 0; // 0 = live screen; N = N lines back
+    int                     scroll_hint_ = -1;  // what the program said about the history: -1 nothing, 0, 1
     uint64_t                sb_dropped_ = 0;
     bool                    sb_locked_ = false;  // resizing: libvterm must not add rows to history
     // Whether the newest history row holds all of its cells. A row that came
