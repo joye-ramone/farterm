@@ -256,6 +256,17 @@ void Renderer::draw_bar(const BarState& bar, bool focused) {
     const float     stroke = static_cast<float>(std::max(1, (cell_h_ + 8) / 20));
     const float     small_glyph = static_cast<float>(std::max(6, (cell_h_ + 1) / 3 + 1));
 
+    // A window that is not the active one has a gray bar: the active tab is only
+    // a shade apart and no text or glyph is bright. What the mouse is over still lights up.
+    const uint32_t tab_back = focused ? 0x404040 : 0x2A2A2A;
+    const uint32_t text_active = focused ? 0xFFFFFF : 0x808080;
+    const uint32_t text_other = focused ? 0xA0A0A0 : 0x686868;
+    const uint32_t cross_active = focused ? 0xB0B0B0 : 0x606060;
+    const uint32_t cross_other = focused ? 0x787878 : 0x505050;
+    const uint32_t glyph_rgb = focused ? 0xA0A0A0 : 0x606060;
+    const uint32_t glyph_off = focused ? 0x505050 : 0x3A3A3A;
+    const uint32_t button_rgb = focused ? 0xD0D0D0 : 0x686868;
+
     const auto hot = [&](BarPart part, int tab = -1) { return bar.hot.part == part && (tab < 0 || bar.hot.tab == tab); };
     // A cross in the square (x, y, size): the only strokes here that are antialiased.
     const auto cross = [&](float x, float y, float size, uint32_t rgb) {
@@ -276,7 +287,7 @@ void Renderer::draw_bar(const BarState& bar, bool focused) {
         const int   i = l.first + slot;
         const float x = static_cast<float>(slot * l.tab_w);
         const bool  active = i == bar.active;
-        if (active) fill(x, 0.0f, tab_w, bar_h, 0x404040);
+        if (active) fill(x, 0.0f, tab_w, bar_h, tab_back);
         fill(x + tab_w - 1.0f, 0.0f, 1.0f, bar_h, 0x101010);
 
         if (i == bar.edit_tab && bar.edit_text) { // the name is being typed: a box across the tab
@@ -289,7 +300,7 @@ void Renderer::draw_bar(const BarState& bar, bool focused) {
         int bx, by, size;
         close_box(l, slot, bx, by, size);
         const std::wstring label = std::to_wstring(i + 1) + L" " + (*bar.tabs)[static_cast<size_t>(i)];
-        brush_->SetColor(color(active ? (focused ? 0xFFFFFF : 0xB0B0B0) : (focused ? 0xA0A0A0 : 0x808080)));
+        brush_->SetColor(color(active ? text_active : text_other));
         const float text_right = static_cast<float>(bx) - pad / 4.0f;
         if (text_right > x + pad)
             target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), bar_format_.Get(),
@@ -301,7 +312,7 @@ void Renderer::draw_bar(const BarState& bar, bool focused) {
                  bar.pressed ? 0x787878 : 0x5C5C5C);
         cross(std::floor(static_cast<float>(bx) + (static_cast<float>(size) - small_glyph) / 2.0f),
               std::floor(static_cast<float>(by) + (static_cast<float>(size) - small_glyph) / 2.0f), small_glyph,
-              cross_hot ? 0xFFFFFF : (active ? 0xB0B0B0 : 0x787878));
+              cross_hot ? 0xFFFFFF : (active ? cross_active : cross_other));
     }
 
     // Arrows to the tabs that do not fit; dimmed when there are none that way.
@@ -315,7 +326,7 @@ void Renderer::draw_bar(const BarState& bar, bool focused) {
             const float cy = std::floor(bar_h / 2.0f) + 0.5f;
             const float half = std::floor(small_glyph / 2.0f);
             const float dir = k == 0 ? 1.0f : -1.0f; // which way the open side points
-            brush_->SetColor(color(enabled ? 0xB0B0B0 : 0x505050));
+            brush_->SetColor(color(enabled ? (hot(part) ? 0xFFFFFF : glyph_rgb) : glyph_off));
             target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             target_->DrawLine(D2D1::Point2F(cx + dir * half / 2.0f, cy - half), D2D1::Point2F(cx - dir * half / 2.0f, cy),
                               brush_.Get(), stroke);
@@ -332,7 +343,7 @@ void Renderer::draw_bar(const BarState& bar, bool focused) {
         const float arm = static_cast<float>(std::max(4, (cell_h_ + 2) / 4));
         const float cx = std::floor(x + side / 2.0f);
         const float cy = std::floor(bar_h / 2.0f);
-        const uint32_t rgb = hot(BarPart::New) ? 0xFFFFFF : 0xA0A0A0;
+        const uint32_t rgb = hot(BarPart::New) ? 0xFFFFFF : glyph_rgb;
         fill(cx - arm, cy, 2.0f * arm + stroke, stroke, rgb);
         fill(cx, cy - arm, stroke, 2.0f * arm + stroke, rgb);
     }
@@ -372,7 +383,7 @@ void Renderer::draw_bar(const BarState& bar, bool focused) {
                                                        : (bar.pressed ? 0x585858 : 0x404040);
             fill(bx, 0.0f, bw, bar_h, back);
         }
-        const uint32_t rgb = is_hot ? 0xFFFFFF : (focused ? 0xD0D0D0 : 0x808080);
+        const uint32_t rgb = is_hot ? 0xFFFFFF : button_rgb;
         const float    gx = std::floor(bx + (bw - glyph) / 2.0f);
         const float    gy = std::floor((bar_h - glyph) / 2.0f);
         if (id == BarPart::Min) {

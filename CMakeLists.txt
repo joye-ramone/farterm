@@ -41,7 +41,7 @@ target_compile_definitions(farterm PRIVATE
 )
 target_compile_options(farterm PRIVATE /W4 /utf-8 /EHs-c- /GR-)
 target_link_options(farterm PRIVATE /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF)
-target_link_libraries(farterm PRIVATE vterm d2d1 dwrite windowscodecs ole32 uuid user32 gdi32 shell32)
+target_link_libraries(farterm PRIVATE vterm d2d1 dwrite windowscodecs ole32 uuid user32 gdi32 shell32 dwmapi)
 
 set_target_properties(farterm PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/out"

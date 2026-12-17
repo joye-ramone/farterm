@@ -41,6 +41,7 @@
 
 #include <windows.h>
 #include <windowsx.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -1614,6 +1615,15 @@ void on_paint(App& app) {
 // animations; only the caption is taken away and replaced by farterm's bar.
 // ---------------------------------------------------------------------------
 
+// The thin line around a window that is not maximized. The system draws it,
+// following the window's rounded corners; farterm picks the colour: a clear
+// gray for the active window, a faint one otherwise. (Windows 11; older systems
+// ignore the request and keep their own border.)
+void update_border(App& app) {
+    const COLORREF rgb = app.focused ? RGB(0x78, 0x78, 0x78) : RGB(0x40, 0x40, 0x40);
+    DwmSetWindowAttribute(app.hwnd, DWMWA_BORDER_COLOR, &rgb, sizeof(rgb));
+}
+
 // Thickness of the resize border the system puts around a sizable window.
 int frame_thickness(HWND hwnd) {
     const UINT dpi = GetDpiForWindow(hwnd);
@@ -1839,7 +1849,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         app->focused = msg == WM_SETFOCUS;
         cur(*app).term.focus(app->focused);
         restart_blink(*app); // without focus the cursor is a steady outline
-        invalidate_bar(*app); // ...and the bar is dimmed
+        invalidate_bar(*app); // ...the bar is gray
+        update_border(*app);  // ...and so is the line around the window
         redraw_if_dirty(*app);
         return 0;
 
@@ -2024,6 +2035,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     app.renderer.set_timed(app.perf.on);
     app.ready = true;
     app.focused = GetFocus() == app.hwnd; // the focus message came before we were ready
+    update_border(app);
     if (app.focused) cur(app).term.focus(true);
     restart_blink(app);
     layout(app);
