@@ -8,6 +8,7 @@
 namespace {
 
 constexpr uint32_t kWideContinuation = static_cast<uint32_t>(-1); // libvterm's marker for the right half
+constexpr size_t   kMaxTitleBytes = 4096;                         // what is kept of a window title
 
 constexpr uint32_t kAttrBold = 1u << 24;
 constexpr uint32_t kAttrItalic = 1u << 25;
@@ -351,8 +352,11 @@ bool Terminal::history_ends_blank(int cols) const {
     if (scrollback_.empty() || last_exact_) return false;
     const std::vector<HistoryCell>& cells = scrollback_.back().cells; // trailing blanks are not stored
     const int                       n = static_cast<int>(cells.size());
-    for (int i = std::max(0, cols - 2); i < cols && i < n; ++i)
-        if (cells[static_cast<size_t>(i)].ch != 0 && cells[static_cast<size_t>(i)].ch != U' ') return false;
+    for (int i = std::max(0, cols - 2); i < cols && i < n; ++i) {
+        const HistoryCell& c = cells[static_cast<size_t>(i)];
+        // The right half of a wide character is stored without a character of its own.
+        if (cell_width(c) == 0 || (c.ch != 0 && c.ch != U' ')) return false;
+    }
     return true;
 }
 
@@ -408,16 +412,17 @@ void Terminal::row_text(int total_row, std::vector<uint32_t>& text, std::vector<
 
 bool Terminal::find(const std::u32string& needle, int from_row, int from_col, bool backward, TextMatch& out) const {
     const int total = total_rows();
-    if (needle.empty() || total <= 0) return false;
+    const int low = alt_screen_ ? history_size() : 0; // history cannot be shown under a full-screen program
+    if (needle.empty() || total <= low) return false;
     std::vector<uint32_t> want;
     for (const char32_t cp : needle) want.push_back(fold_case(static_cast<uint32_t>(cp)));
     const size_t n = want.size();
 
     // The first line looked at is the one the position is in, and only there
     // does the position limit what counts.
-    bool limited = from_row >= 0 && from_row < total;
-    int  first = std::clamp(from_row, 0, total - 1);
-    while (first > 0 && row_continues(first)) --first;
+    bool limited = from_row >= low && from_row < total;
+    int  first = std::clamp(from_row, low, total - 1);
+    while (first > low && row_continues(first)) --first;
 
     std::vector<uint32_t> text;
     std::vector<int>      rows, cols;
@@ -450,9 +455,9 @@ bool Terminal::find(const std::u32string& needle, int from_row, int from_col, bo
         }
         limited = false;
         if (backward) {
-            if (first == 0) return false;
+            if (first == low) return false;
             --first;
-            while (first > 0 && row_continues(first)) --first;
+            while (first > low && row_continues(first)) --first;
         } else {
             first = last + 1;
             if (first >= total) return false;
@@ -511,7 +516,8 @@ void Terminal::get_cell(int view_row, int col, CellView& out) const {
 }
 
 void Terminal::scroll_lines(int lines) {
-    const int max_offset = static_cast<int>(scrollback_.size());
+    // The alternate screen has no history: a full-screen program is not scrolled away from.
+    const int max_offset = alt_screen_ ? 0 : static_cast<int>(scrollback_.size());
     const int next = std::clamp(scroll_offset_ + lines, 0, max_offset);
     if (next != scroll_offset_) {
         scroll_offset_ = next;
@@ -595,9 +601,17 @@ constexpr int    kStatusOsc = 9; // ConEmu's: "4;state;percent" is progress, "9;
 constexpr int    kDirOsc = 7;    // "file://host/path"
 constexpr size_t kMaxDirChars = 1024;
 
-// A folder name as a program reported it. Rejects bad UTF-8, control characters and absurd lengths.
+// A folder name as a program reported it. Rejects bad UTF-8, control characters
+// and absurd lengths - and anything that is not a folder on a drive: the name
+// comes from the program's output, which may be a file being shown or a remote
+// host talking, and farterm later looks the folder up. A \\server\share name
+// would make it call on a server of the sender's choosing.
 bool to_dir(const std::string& utf8, std::wstring& out) {
-    if (utf8.empty()) return false;
+    if (utf8.size() < 3) return false;
+    const char drive = utf8[0];
+    if (!((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) || utf8[1] != ':' ||
+        (utf8[2] != '\\' && utf8[2] != '/'))
+        return false;
     const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
     if (n <= 0 || static_cast<size_t>(n) > kMaxDirChars) return false;
     out.resize(static_cast<size_t>(n));
@@ -694,16 +708,15 @@ void Terminal::parse_status_osc() {
 }
 
 // OSC 7: "file://host/path". Far sends the path as it is; others send a proper
-// URI with forward slashes and %XX escapes. Both are accepted.
+// URI with forward slashes and %XX escapes. Both are accepted. The host is not
+// used: only a folder on a drive of this machine counts (see to_dir).
 void Terminal::parse_dir_osc() {
     const std::string& s = osc_buf_;
     if (s.compare(0, 7, "file://") != 0) return;
     std::string path;
-    size_t      pos = 7;
-    if (pos < s.size() && s[pos] == '/')
-        ++pos; // no host: a local path follows
-    else
-        path = "\\\\"; // host/share
+    size_t      pos = s.find('/', 7); // the end of the host name, which may be empty
+    if (pos == std::string::npos) return;
+    ++pos;
     const auto hex = [](char ch) {
         return ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
     };
@@ -789,11 +802,13 @@ int Terminal::on_settermprop(VTermProp prop, VTermValue* val, void* user) {
         break;
     case VTERM_PROP_ALTSCREEN:
         self->alt_screen_ = val->boolean != 0;
+        if (self->alt_screen_) self->scroll_offset_ = 0; // whatever history was being read, the program has the window now
         self->damage_all_ = true;
         break;
     case VTERM_PROP_TITLE: {
         if (val->string.initial) self->title_utf8_.clear();
-        self->title_utf8_.append(val->string.str, val->string.len);
+        if (self->title_utf8_.size() < kMaxTitleBytes)
+            self->title_utf8_.append(val->string.str, std::min(val->string.len, kMaxTitleBytes - self->title_utf8_.size()));
         if (val->string.final) {
             const int in_len = static_cast<int>(self->title_utf8_.size());
             const int n = MultiByteToWideChar(CP_UTF8, 0, self->title_utf8_.data(), in_len, nullptr, 0);

@@ -1,5 +1,6 @@
 #include "conpty.h"
 
+#include <algorithm>
 #include <vector>
 
 namespace {
@@ -13,6 +14,19 @@ void close_handle(HANDLE& h) {
         CloseHandle(h);
         h = nullptr;
     }
+}
+
+// Waits for a thread that has been told to end. One that is still inside a pipe
+// call is knocked out of it; the object it works on must outlive it, so this
+// does not give up.
+void join(HANDLE& thread) {
+    if (!thread) return;
+    DWORD wait_ms = 3000;
+    while (WaitForSingleObject(thread, wait_ms) != WAIT_OBJECT_0) {
+        CancelSynchronousIo(thread);
+        wait_ms = 200;
+    }
+    close_handle(thread);
 }
 
 } // namespace
@@ -72,13 +86,21 @@ bool ConPty::start(const wchar_t* cmdline, const wchar_t* dir, int cols, int row
     CloseHandle(pi.hThread);
     process_ = pi.hProcess;
 
+    write_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!write_event_) return false;
+    writer_ = CreateThread(nullptr, 0, writer_thunk, this, 0, nullptr);
     thread_ = CreateThread(nullptr, 0, reader_thunk, this, 0, nullptr);
     RegisterWaitForSingleObject(&exit_wait_, process_, exit_thunk, this, INFINITE, WT_EXECUTEONLYONCE);
-    return thread_ != nullptr;
+    return thread_ != nullptr && writer_ != nullptr;
 }
 
 DWORD WINAPI ConPty::reader_thunk(void* self) {
     static_cast<ConPty*>(self)->reader_loop();
+    return 0;
+}
+
+DWORD WINAPI ConPty::writer_thunk(void* self) {
+    static_cast<ConPty*>(self)->writer_loop();
     return 0;
 }
 
@@ -123,12 +145,43 @@ void ConPty::take_output(std::string& out) {
 }
 
 void ConPty::write(const char* data, size_t len) {
-    while (in_write_ && len > 0) {
-        DWORD n = 0;
-        if (!WriteFile(in_write_, data, static_cast<DWORD>(len), &n, nullptr)) return;
-        data += n;
-        len -= n;
+    if (len == 0 || !write_event_) return;
+    AcquireSRWLockExclusive(&lock_);
+    const bool queued = !closing_;
+    if (queued) outgoing_.append(data, len);
+    ReleaseSRWLockExclusive(&lock_);
+    if (queued) SetEvent(write_event_);
+}
+
+void ConPty::writer_loop() {
+    std::string chunk;
+    for (;;) {
+        WaitForSingleObject(write_event_, INFINITE);
+        for (;;) {
+            chunk.clear();
+            AcquireSRWLockExclusive(&lock_);
+            const bool closing = closing_;
+            chunk.swap(outgoing_);
+            ReleaseSRWLockExclusive(&lock_);
+            if (closing) return;
+            if (chunk.empty()) break;
+
+            const char* p = chunk.data();
+            size_t      left = chunk.size();
+            while (left > 0) {
+                DWORD n = 0;
+                if (!WriteFile(in_write_, p, static_cast<DWORD>(std::min<size_t>(left, 64 * 1024)), &n, nullptr))
+                    return; // the console host is gone
+                p += n;
+                left -= n;
+            }
+            if (chunk.capacity() > (1u << 20)) std::string().swap(chunk); // a big paste: give the memory back
+        }
     }
+}
+
+bool ConPty::exited() const {
+    return process_ && WaitForSingleObject(process_, 0) == WAIT_OBJECT_0;
 }
 
 void ConPty::resize(int cols, int rows) {
@@ -139,6 +192,7 @@ void ConPty::close() {
     AcquireSRWLockExclusive(&lock_);
     closing_ = true;
     ReleaseSRWLockExclusive(&lock_);
+    if (write_event_) SetEvent(write_event_); // the writer sees `closing_` and ends
 
     if (exit_wait_) {
         UnregisterWaitEx(exit_wait_, INVALID_HANDLE_VALUE);
@@ -150,14 +204,11 @@ void ConPty::close() {
         ClosePseudoConsole(hpc_);
         hpc_ = nullptr;
     }
+    // Both threads use the pipe handles and this object: they end before either goes.
+    join(writer_);
     close_handle(in_write_);
-    if (thread_) {
-        if (WaitForSingleObject(thread_, 3000) != WAIT_OBJECT_0) {
-            CancelSynchronousIo(thread_);
-            WaitForSingleObject(thread_, 1000);
-        }
-        close_handle(thread_);
-    }
+    join(thread_);
     close_handle(out_read_);
     close_handle(process_);
+    close_handle(write_event_);
 }

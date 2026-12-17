@@ -37,18 +37,28 @@ bool Renderer::init(HWND hwnd, const std::wstring& family, float font_pt, UINT d
     return build_fonts();
 }
 
+// Both keep the fonts they had if the new ones cannot be made.
 bool Renderer::set_dpi(UINT dpi) {
+    const UINT old = dpi_;
     dpi_ = dpi;
-    return build_fonts();
+    if (build_fonts()) return true;
+    dpi_ = old;
+    return false;
 }
 
 bool Renderer::set_font_pt(float font_pt) {
+    const float old = font_pt_;
     font_pt_ = font_pt;
-    return build_fonts();
+    if (build_fonts()) return true;
+    font_pt_ = old;
+    return false;
 }
 
+// Everything is made first and only then put in place, so a failure half way
+// leaves the renderer with the complete set it had.
 bool Renderer::build_fonts() {
-    em_px_ = font_pt_ * static_cast<float>(dpi_) / 72.0f;
+    const float em_px = font_pt_ * static_cast<float>(dpi_) / 72.0f;
+    const float bar_em = std::max(9.0f, std::round(em_px * kBarFontScale));
 
     ComPtr<IDWriteFontCollection> collection;
     if (FAILED(dwrite_->GetSystemFontCollection(&collection))) return false;
@@ -69,21 +79,30 @@ bool Renderer::build_fonts() {
     }
     if (!family) return false;
 
+    ComPtr<IDWriteFontFace>   faces[4];
+    ComPtr<IDWriteTextFormat> formats[4];
+    ComPtr<IDWriteTextFormat> bar_format;
     for (int i = 0; i < 4; ++i) {
         const DWRITE_FONT_WEIGHT weight = (i & 1) ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_REGULAR;
         const DWRITE_FONT_STYLE  style = (i & 2) ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
 
         ComPtr<IDWriteFont> font;
         if (FAILED(family->GetFirstMatchingFont(weight, DWRITE_FONT_STRETCH_NORMAL, style, &font))) return false;
-        faces_[i].Reset();
-        if (FAILED(font->CreateFontFace(&faces_[i]))) return false;
-
-        formats_[i].Reset();
-        if (FAILED(dwrite_->CreateTextFormat(family_name, nullptr, weight, style, DWRITE_FONT_STRETCH_NORMAL, em_px_,
-                                             L"", &formats_[i])))
+        if (FAILED(font->CreateFontFace(&faces[i]))) return false;
+        if (FAILED(dwrite_->CreateTextFormat(family_name, nullptr, weight, style, DWRITE_FONT_STRETCH_NORMAL, em_px,
+                                             L"", &formats[i])))
             return false;
-        formats_[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    }
+    if (FAILED(dwrite_->CreateTextFormat(family_name, nullptr, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
+                                         DWRITE_FONT_STRETCH_NORMAL, bar_em, L"", &bar_format)))
+        return false;
 
+    em_px_ = em_px;
+    bar_format_ = bar_format;
+    for (int i = 0; i < 4; ++i) {
+        faces_[i] = faces[i];
+        formats_[i] = formats[i];
+        formats_[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         glyph_cache_[i].assign(0x10000, kUnknownGlyph);
         space_glyph_[i] = glyph_for(i, ' ');
     }
@@ -114,12 +133,7 @@ bool Renderer::build_fonts() {
                                static_cast<float>(baseline_));
 
     // The title bar's text: one line, centred in its box, cut with an ellipsis.
-    const float bar_em = std::max(9.0f, std::round(em_px_ * kBarFontScale));
     bar_cell_w_ = std::max(1, static_cast<int>(std::lround(static_cast<float>(gm.advanceWidth) * scale * bar_em / em_px_)));
-    bar_format_.Reset();
-    if (FAILED(dwrite_->CreateTextFormat(family_name, nullptr, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
-                                         DWRITE_FONT_STRETCH_NORMAL, bar_em, L"", &bar_format_)))
-        return false;
     bar_format_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     bar_format_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     ComPtr<IDWriteInlineObject> ellipsis;
@@ -491,7 +505,11 @@ bool Renderer::ensure_target() {
     retained_ = false;
     target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
     target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
-    return SUCCEEDED(target_->CreateSolidColorBrush(color(0xFFFFFF), &brush_));
+    if (FAILED(target_->CreateSolidColorBrush(color(0xFFFFFF), &brush_))) {
+        target_.Reset(); // a target without its brush is no use: try for both again next time
+        return false;
+    }
+    return true;
 }
 
 void Renderer::fill(float x, float y, float w, float h, uint32_t rgb) {

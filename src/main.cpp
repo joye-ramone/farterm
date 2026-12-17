@@ -1369,7 +1369,8 @@ void layout(App& app) {
 }
 
 // The folder a new tab starts in: the one the active tab's program says it is
-// in, if it says so and the folder is there; otherwise farterm's own.
+// in, if it says so and the folder is there; otherwise farterm's own. (The
+// terminal only takes a folder on a drive for an answer, never a network name.)
 std::wstring new_tab_dir(App& app) {
     if (app.tabs.empty()) return {};
     const std::wstring& dir = cur(app).term.reported_dir();
@@ -1491,12 +1492,15 @@ void close_tab(App& app, int index) {
     app.hot = BarHit{};
     app.down = BarHit{};
     clear_selection(app);
-    const bool was_active = index == app.active;
-    app.tabs.erase(app.tabs.begin() + index);
-    if (app.tabs.empty()) {
+    // The last tab: the window goes, and WM_DESTROY ends the tab. Not the other
+    // way round - the window gets messages on its way out (it loses the focus),
+    // and those expect a tab to be there.
+    if (app.tabs.size() == 1) {
         DestroyWindow(app.hwnd);
         return;
     }
+    const bool was_active = index == app.active;
+    app.tabs.erase(app.tabs.begin() + index);
     if (index < app.active || app.active >= static_cast<int>(app.tabs.size())) --app.active;
     if (was_active && app.focused) cur(app).term.focus(true);
     layout(app);
@@ -1944,6 +1948,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_SETFOCUS:
     case WM_KILLFOCUS:
+        if (app->tabs.empty()) return 0;
         app->focused = msg == WM_SETFOCUS;
         cur(*app).term.focus(app->focused);
         restart_blink(*app); // without focus the cursor is a steady outline
@@ -2142,6 +2147,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     layout(app);
     update_title(app);
     update_icon(app);
+
+    // Until now the window ignored its tabs' messages, and one may have gone by
+    // (a message box about a tab that did not start runs a message loop). A tab
+    // posts only one "output is waiting" at a time, so a lost one would leave it
+    // silent for good: ask every tab once.
+    for (const auto& s : app.tabs) {
+        PostMessageW(app.hwnd, kMsgPtyData, 0, static_cast<LPARAM>(s->id));
+        if (s->pty.exited()) PostMessageW(app.hwnd, kMsgChildExit, 0, static_cast<LPARAM>(s->id));
+    }
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

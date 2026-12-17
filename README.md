@@ -1,0 +1,251 @@
+# farterm
+
+A small native terminal for Windows, built first of all to run
+[Far Manager 3](https://www.farmanager.com/) and, beside it, `cmd` and
+PowerShell.
+
+C++20, Win32, Direct2D and DirectWrite for drawing, ConPTY for the console.
+One executable of about 400 KB, statically linked, no installer, no runtime to
+install.
+
+## Goal
+
+Far Manager is a console program that draws a full screen of box characters,
+uses every key combination there is, and expects the console to answer at once.
+The goal is a terminal in which Far looks and behaves as it does in a classic
+console window, while adding what that window lacks: tabs, GPU text, true
+vector box lines, pictures in Far's Quick View panel.
+
+That sets the priorities:
+
+- **Every key reaches the program.** Keys travel in ConPTY's Win32 Input Mode,
+  so the program gets the same key records a real console would give it:
+  `Ctrl+Shift+F1`, `AltGr` combinations, key releases, the numeric keypad.
+  farterm keeps a handful of `Ctrl+Shift` shortcuts for itself and nothing else.
+- **Far's panels are drawn exactly.** Box-drawing and block characters
+  (U+2500..U+259F) are drawn as rectangles on the pixel grid rather than taken
+  from the font, so lines join at any font size and zoom.
+- **It answers fast.** Only the rows that changed are redrawn. On the
+  development machine a cursor move in a Far panel reaches the screen about
+  1.5 ms after the key (median), of which drawing is about 0.2 ms.
+- **Its own look everywhere.** The window has no Win32 caption; the bar with the
+  tabs and the window buttons is drawn by farterm in one flat style.
+- **Small.** No frameworks; the only third-party code is libvterm.
+
+It is developed and tested on Windows 11 with the console host that ships with
+Windows. Windows 10 before 1809 has no ConPTY and cannot run it.
+
+## What it does
+
+- Tabs, each with its own program: open, close, drag to reorder, rename;
+  arrows and the wheel reach tabs that do not fit.
+- Tab profiles in an ini file: which programs exist, which open at start, which
+  one "+" opens.
+- History per tab with a scrollbar, re-wrapped when the window changes width.
+- Search through history and screen.
+- Mouse selection, copy and paste, dropped files typed as paths.
+- Mouse reporting for programs that ask for it (Far does).
+- True colour, bold, italic, underline, strike-through, wide characters, colour
+  emoji and font fallback.
+- Zoom with `Ctrl`+wheel; per-monitor DPI.
+- Pictures in Far's Quick View panel (with the plugin in `plugin/`).
+- Progress of a long job as a line in its tab and on the taskbar button.
+- A new tab starts in the folder the active tab's program is in.
+- The taskbar icon is the icon of the program in the active tab.
+
+## Building
+
+Requirements: Visual Studio with the "C++ Clang tools for Windows" component
+(clang-cl and lld-link), CMake 3.25 or newer, Ninja.
+
+```bat
+build.bat
+```
+
+`build.bat` expects Visual Studio 2026 Professional in its default folder; edit
+the two paths at its top for another edition. The result is `out\farterm.exe`.
+
+The compiler flags are `/W4 /utf-8`, exceptions and RTTI off, static runtime
+(`/MT`). The build is expected to stay free of warnings.
+
+The Far plugin is built as well if the Far plugin SDK header `plugin.hpp` is
+found. Point the `FARSDK` environment variable at the folder that holds it; the
+result is `out\FarTermQView\FarTermQView.dll`.
+
+## Running
+
+```bat
+farterm.exe                 the tabs from farterm.ini, or one tab with %COMSPEC%
+farterm.exe far.exe         one tab running that command line
+```
+
+Everything after the program name is the child's command line, as it is.
+
+### Settings
+
+Copy `farterm.example.ini` to `farterm.ini` next to `farterm.exe`, or point the
+`FARTERM_CONFIG` environment variable at a file. Every key is optional. The
+example file lists them all with their defaults: font, window size in cells,
+history length, tab profiles, cursor blink, copy on select, the 16 colours.
+
+```ini
+[profiles]
+far  = "C:\Program Files\Far Manager\Far.exe"
+cmd  = cmd.exe
+pwsh = pwsh.exe -NoLogo
+
+[tabs]
+open = far, cmd
+new  = cmd
+```
+
+### Keys
+
+Every key goes to the program in the tab, except these:
+
+| Key | What it does |
+| --- | --- |
+| `Ctrl+Shift+T` / `Ctrl+Shift+W` | new tab / close tab |
+| `Ctrl+Shift+PgDn` / `Ctrl+Shift+PgUp` | next / previous tab |
+| `Ctrl+Shift+R` | name the tab (`Enter` keeps the name, `Esc` does not; an empty name gives the tab its own title back) |
+| `Ctrl+Shift+F` | search: type the text; `Enter` or `F3` goes to the match before, `Shift+Enter` or `Shift+F3` to the one after, `Esc` ends |
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` | copy the selection / paste |
+| `Shift+PgUp` / `Shift+PgDn` | page through history (not in full-screen programs) |
+| `Ctrl`+wheel | zoom |
+
+While text is selected, `Enter`, `Ctrl+C` or `Ctrl+Ins` copy it and `Esc` drops
+it.
+
+### Mouse
+
+- Dragging selects text when the program has not asked for the mouse;
+  `Shift`+drag always does (Far asks for the mouse). A double-click selects a
+  word.
+- Right-click copies the selection, or pastes if there is none
+  (`Shift`+right-click under Far).
+- The bar: drag a tab to move it, double-click it to name it, middle-click or
+  its cross to close it. Right-click the "+" for a menu of the profiles. The
+  bare part of the bar moves the window; a double-click there maximizes it.
+- The strip at the right edge is the scrollbar.
+
+## Far Manager
+
+Far runs unmodified. Two optional pieces make it better.
+
+### The Quick View plugin
+
+`plugin/farterm_qview.cpp` builds `FarTermQView.dll`. Copy the folder
+`out\FarTermQView` into Far's `Plugins` folder. When the Quick View panel
+(`Ctrl+Q`) holds an image file, the picture is shown in the panel.
+
+The plugin draws nothing. It tells the terminal which file and which cells:
+
+```
+OSC 9999 ; img ; col ; row ; cols ; rows ; path ST
+OSC 9999 ; clr ST
+```
+
+farterm decodes the file with WIC on a worker thread, scaled to the cell
+rectangle, and lays it over those cells. It remembers what was under the
+picture; wherever the program later draws something else there (a dialog, a
+menu, `Ctrl+O`), the picture is cut away, and it returns when the old cells do.
+Under the shadow of a Far dialog the picture stays, darkened. The plugin
+therefore needs no knowledge of dialogs, and any other program can use the same
+sequence.
+
+The plugin is active only when the `FARTERM` environment variable is set, which
+farterm does for its children.
+
+### The resize patch
+
+`far-patch/no-console-sync-under-pseudoconsole.patch` is a small change to Far's
+source (`far/console.cpp`, `far/console.hpp`, `far/desktop.cpp`): when Far runs
+under a pseudoconsole, it no longer tries to bring the console buffer and
+window in line after a resize. There is no real console window to adjust in
+that case, and the attempt disturbed the redraw after the window changed size.
+Apply it to a Far 3 source tree and rebuild Far. Without it Far still works;
+resizing is less clean.
+
+### What Far reports and farterm uses
+
+| Sequence | Meaning | Use |
+| --- | --- | --- |
+| `OSC 9;4;state;percent` | progress of a copy, move, delete | line in the tab, taskbar button |
+| `OSC 9;9;path`, `OSC 7;file://…` | current folder | where a new tab starts |
+| `OSC 0` / `OSC 2` | window title | tab label |
+
+Only a folder on a drive letter is accepted as a current folder, and only a
+plain file on a drive letter as a picture. Both arrive in the program's output,
+which can be a file being shown or a remote host; a network name there would
+make farterm call on a server of the sender's choosing.
+
+## How it works
+
+```
+ keys, mouse ──► main.cpp ──► ConPty ──► console host ──► far.exe / cmd.exe
+                    ▲            │
+                    │            ▼  (VT stream, reader thread)
+                 Renderer ◄── Terminal (libvterm + history)
+```
+
+| File | What is in it |
+| --- | --- |
+| `src/main.cpp` | The window: message loop, tabs, keyboard and mouse, selection and clipboard, search, the picture overlay's bookkeeping, the frame without a caption. |
+| `src/conpty.*` | One child process on a pseudoconsole. A reader thread queues output for the UI thread; a writer thread sends input, so the UI thread never waits on a pipe. |
+| `src/terminal.*` | Screen state (libvterm), farterm's own compact history, re-wrap on resize, search, the `OSC` extensions. |
+| `src/renderer.*` | Direct2D drawing: the cell grid, box characters as vectors, the bar, the scrollbar, the picture. |
+| `src/image.*` | Path checks and WIC decoding on the thread pool. |
+| `src/config.*` | The ini file. |
+| `plugin/` | The Far Quick View plugin. |
+| `far-patch/` | The optional patch to Far. |
+| `third_party/libvterm` | libvterm 0.3.3, unmodified (MIT licence). |
+| `conpty-probe.ps1` | A script that shows what a console host does with given sequences on the way through ConPTY. |
+
+Some points that are not obvious from the code layout:
+
+- **Keyboard.** Each key press and release is sent as
+  `CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`. The console host turns that back into the
+  exact key record. There is no table of VT key sequences.
+- **Drawing.** The render target keeps its contents between frames. The
+  terminal reports which rows changed; only those are cleared and drawn, each
+  clipped to its own band. A full frame and a row-by-row frame give identical
+  pixels.
+- **History.** The console host has no history under ConPTY, so farterm keeps
+  it: 12 bytes per cell, trailing blanks not stored. Rows that belong to one
+  wrapped line are marked, and on a width change the lines are cut again. The
+  visible screen is left to the console host, which re-wraps it itself.
+- **Wrap marks.** The console host sends a block of full rows as one run that
+  wraps at the edge, so every such row arrives marked as wrapped. farterm takes
+  a row that ends in blanks as not wrapped.
+- **Threads.** The UI thread owns all terminal state. Per tab there is one
+  thread reading the console's output and one writing its input. Pictures are
+  decoded on the system thread pool.
+
+## Numbers
+
+Measured on the development machine (Windows 11, 120×30 cells), with the
+timing log described below:
+
+| What | Value |
+| --- | --- |
+| Key to frame, cursor move in a Far panel | about 1.5 ms median |
+| Drawing that frame | about 0.2 ms median |
+| Memory, one tab | about 50 MB |
+| Each further tab | about 1.5 MB, plus a console host process of about 10 MB |
+| 10,000 lines of history, 84 characters each | about 11 MB |
+| `farterm.exe` | about 400 KB |
+
+Set the `FARTERM_PERF` environment variable to a file path and farterm writes a
+summary of draw and key-to-frame times there when the window closes.
+
+## Limits
+
+- One window; tabs cannot be moved between windows.
+- No clickable links.
+- The "+" profile menu and the error message box are standard Windows ones.
+- Closing a tab or the window does not ask first, even if a program is running.
+- Command marks (`OSC 133`) are not used. Synchronized output (`CSI ?2026`)
+  cannot be: the console host passes the two brackets on ahead of the text they
+  enclose.
+- A line that wrapped exactly at two spaces is taken for two lines when copied.
+- No licence has been chosen for farterm's own code yet.

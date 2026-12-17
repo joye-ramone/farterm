@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 #include <iterator>
 #include <memory>
 
@@ -27,6 +28,23 @@ struct Job {
     int          max_width = 0;
     int          max_height = 0;
 };
+
+// Where the open file really is. The check of the name before opening sees only
+// its last part: a folder further up may be a link to a network share, and the
+// name may have been swapped for a link in between. So the answer is taken from
+// the handle itself. A file on a network drive the user mapped is fine; a path
+// that started on a local drive and ended up on a server is not.
+bool stays_off_network(HANDLE file, const wchar_t* full_path) {
+    const wchar_t root[] = {full_path[0], L':', L'\\', L'\0'};
+    if (GetDriveTypeW(root) == DRIVE_REMOTE) return true;
+    wchar_t     device[kMaxPathChars + 256];
+    const DWORD n = GetFinalPathNameByHandleW(file, device, static_cast<DWORD>(std::size(device)),
+                                              FILE_NAME_NORMALIZED | VOLUME_NAME_NT);
+    if (n == 0 || n >= std::size(device)) return false;
+    // Every network redirector is reached through the multiple UNC provider.
+    static const wchar_t kMup[] = L"\\Device\\Mup\\";
+    return _wcsnicmp(device, kMup, std::size(kMup) - 1) != 0;
+}
 
 // Opens the file for reading only if it really is an ordinary disk file.
 HANDLE open_ordinary_file(const std::wstring& requested) {
@@ -60,7 +78,7 @@ HANDLE open_ordinary_file(const std::wstring& requested) {
 
     LARGE_INTEGER size{};
     if (GetFileType(file) != FILE_TYPE_DISK || !GetFileSizeEx(file, &size) || size.QuadPart <= 0 ||
-        size.QuadPart > kMaxFileBytes) {
+        size.QuadPart > kMaxFileBytes || !stays_off_network(file, full)) {
         CloseHandle(file);
         return INVALID_HANDLE_VALUE;
     }
