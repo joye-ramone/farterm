@@ -1,0 +1,211 @@
+// Tabs: opening, closing, switching and moving them, and what follows the
+// active one - the taskbar icon and the progress on the taskbar button.
+
+#include "app.h"
+
+// A profile by name; upper and lower case are the same.
+const TabProfile* find_profile(const Config& cfg, const std::wstring& name) {
+    for (const TabProfile& profile : cfg.profiles)
+        if (CompareStringOrdinal(profile.name.c_str(), -1, name.c_str(), -1, TRUE) == CSTR_EQUAL) return &profile;
+    return nullptr;
+}
+
+const std::wstring& tab_label(const Session& s) {
+    static const std::wstring fallback = L"farterm";
+    if (!s.custom_name.empty()) return s.custom_name;
+    if (!s.term.title().empty()) return s.term.title();
+    return s.name.empty() ? fallback : s.name;
+}
+
+static void pty_write(const char* data, size_t len, void* user) {
+    static_cast<Session*>(user)->pty.write(data, len);
+}
+
+// Puts a tab in another place among the tabs; the active tab stays the active one.
+void move_tab(App& app, int from, int to) {
+    const int count = static_cast<int>(app.tabs.size());
+    if (from == to || from < 0 || to < 0 || from >= count || to >= count) return;
+    const Session* const active = &cur(app);
+    std::unique_ptr<Session> tab = std::move(app.tabs[static_cast<size_t>(from)]);
+    app.tabs.erase(app.tabs.begin() + from);
+    app.tabs.insert(app.tabs.begin() + to, std::move(tab));
+    for (int i = 0; i < count; ++i)
+        if (app.tabs[static_cast<size_t>(i)].get() == active) app.active = i;
+    show_active_tab(app);
+    invalidate_bar(app);
+}
+
+// The executable a command line starts, looked up the way CreateProcess does:
+// a quoted name as it stands, an unquoted one by trying ever longer pieces,
+// each ending at a blank. Empty if it cannot be found.
+static std::wstring program_path(const std::wstring& command) {
+    const auto find = [](const std::wstring& name) {
+        wchar_t     path[MAX_PATH];
+        const DWORD n = SearchPathW(nullptr, name.c_str(), L".exe", MAX_PATH, path, nullptr);
+        return (n > 0 && n < MAX_PATH) ? std::wstring(path, n) : std::wstring();
+    };
+    if (!command.empty() && command[0] == L'"') {
+        const size_t close = command.find(L'"', 1);
+        return find(command.substr(1, close == std::wstring::npos ? close : close - 1));
+    }
+    for (size_t blank = command.find_first_of(L" \t");; blank = command.find_first_of(L" \t", blank + 1)) {
+        std::wstring found = find(command.substr(0, blank));
+        if (!found.empty() || blank == std::wstring::npos) return found;
+    }
+}
+
+static void load_icons(Session& s, const std::wstring& command) {
+    const std::wstring path = program_path(command);
+    if (!path.empty()) ExtractIconExW(path.c_str(), 0, &s.icon_big, &s.icon_small, 1);
+}
+
+// The taskbar and Alt+Tab show the icon of the program in the active tab.
+void update_icon(App& app) {
+    const Session& s = cur(app);
+    const HICON    fallback = LoadIconW(nullptr, IDI_APPLICATION);
+    const HICON    big = s.icon_big ? s.icon_big : fallback;
+    const HICON    little = s.icon_small ? s.icon_small : big;
+    SendMessageW(app.hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
+    SendMessageW(app.hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(little));
+}
+
+// The folder a new tab starts in: the one the active tab's program says it is
+// in, if it says so and the folder is there; otherwise farterm's own. (The
+// terminal only takes a folder on a drive for an answer, never a network name.)
+static std::wstring new_tab_dir(App& app) {
+    if (app.tabs.empty()) return {};
+    const std::wstring& dir = cur(app).term.reported_dir();
+    if (dir.empty()) return {};
+    const DWORD attrs = GetFileAttributesW(dir.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) ? dir : std::wstring();
+}
+
+// Progress on the taskbar button: the active tab's, or failing that the first
+// tab that reports any, so a copy running in a background tab still shows.
+void update_progress(App& app) {
+    const Session* shown = nullptr;
+    if (!app.tabs.empty() && cur(app).term.progress_state() != ProgressState::None) shown = &cur(app);
+    for (size_t i = 0; !shown && i < app.tabs.size(); ++i)
+        if (app.tabs[i]->term.progress_state() != ProgressState::None) shown = app.tabs[i].get();
+    if (!shown && !app.taskbar) return; // nothing to show and nothing to take back
+
+    if (!app.taskbar) {
+        if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&app.taskbar))))
+            return;
+        if (FAILED(app.taskbar->HrInit())) {
+            app.taskbar.Reset();
+            return;
+        }
+    }
+    TBPFLAG flag = TBPF_NOPROGRESS;
+    if (shown) {
+        switch (shown->term.progress_state()) {
+        case ProgressState::Normal: flag = TBPF_NORMAL; break;
+        case ProgressState::Error: flag = TBPF_ERROR; break;
+        case ProgressState::Indeterminate: flag = TBPF_INDETERMINATE; break;
+        case ProgressState::Paused: flag = TBPF_PAUSED; break;
+        case ProgressState::None: break;
+        }
+    }
+    app.taskbar->SetProgressState(app.hwnd, flag);
+    if (flag == TBPF_NORMAL || flag == TBPF_ERROR || flag == TBPF_PAUSED)
+        app.taskbar->SetProgressValue(app.hwnd, static_cast<ULONGLONG>(shown->term.progress_percent()), 100);
+}
+
+void open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir) {
+    int cols, rows;
+    grid_size(app, cols, rows);
+
+    auto s = std::make_unique<Session>();
+    s->id = app.next_session_id++;
+    s->name = name;
+    if (!s->term.init(cols, rows, app.cfg.term, pty_write, s.get()) ||
+        !s->pty.start(command.c_str(), dir.c_str(), cols, rows, app.hwnd, kMsgPtyData, kMsgChildExit,
+                      static_cast<LPARAM>(s->id))) {
+        const std::wstring text = L"Could not start:\n\n" + command;
+        MessageBoxW(app.hwnd, text.c_str(), L"farterm", MB_ICONERROR);
+        return;
+    }
+
+    load_icons(*s, command);
+
+    if (!app.tabs.empty()) {
+        end_entry(app, true);
+        clear_selection(app);
+        if (app.focused) cur(app).term.focus(false);
+    }
+    app.tabs.push_back(std::move(s));
+    app.active = static_cast<int>(app.tabs.size()) - 1;
+    if (!app.ready) return; // the first tab: wWinMain finishes the setup
+    if (app.focused) cur(app).term.focus(true);
+    layout(app);
+    update_title(app);
+    update_icon(app);
+    update_progress(app);
+}
+
+void new_tab(App& app) {
+    open_tab(app, app.new_command, app.new_name, new_tab_dir(app));
+}
+
+// Right-click on the "+": a menu of the configured profiles.
+void show_profile_menu(App& app, int x, int y) {
+    const std::vector<TabProfile>& profiles = app.cfg.profiles;
+    if (profiles.empty()) return;
+    const HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    for (size_t i = 0; i < profiles.size(); ++i) AppendMenuW(menu, MF_STRING, i + 1, profiles[i].name.c_str());
+    POINT pt{x, y};
+    ClientToScreen(app.hwnd, &pt);
+    // The menu runs its own message loop: output keeps arriving, tabs may close.
+    const int chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, app.hwnd, nullptr);
+    DestroyMenu(menu);
+    if (!app.ready || chosen < 1 || static_cast<size_t>(chosen) > profiles.size()) return;
+    const TabProfile& profile = profiles[static_cast<size_t>(chosen) - 1];
+    open_tab(app, profile.command, profile.name, new_tab_dir(app));
+}
+
+void switch_tab(App& app, int index) {
+    if (index < 0 || index >= static_cast<int>(app.tabs.size()) || index == app.active) return;
+    end_entry(app, true);
+    clear_selection(app);
+    if (app.focused) cur(app).term.focus(false);
+    app.active = index;
+    show_active_tab(app);
+    if (app.focused) cur(app).term.focus(true);
+    bool all = false;
+    cur(app).term.take_damage(app.damage, all);
+    app.blink_on = true;
+    update_title(app);
+    update_icon(app);
+    update_progress(app);
+    invalidate_all(app);
+}
+
+// Closing a tab ends its child process. The last tab takes the window with it.
+void close_tab(App& app, int index) {
+    if (index < 0 || index >= static_cast<int>(app.tabs.size())) return;
+    // Typing that belongs to this tab ends with it; a tab being dragged is let go.
+    if ((app.entry == Entry::Rename && app.tabs[static_cast<size_t>(index)]->id == app.rename_id) ||
+        (app.entry == Entry::Find && index == app.active))
+        end_entry(app, false);
+    app.drag_tab = -1;
+    app.hot = BarHit{};
+    app.down = BarHit{};
+    clear_selection(app);
+    // The last tab: the window goes, and WM_DESTROY ends the tab. Not the other
+    // way round - the window gets messages on its way out (it loses the focus),
+    // and those expect a tab to be there.
+    if (app.tabs.size() == 1) {
+        DestroyWindow(app.hwnd);
+        return;
+    }
+    const bool was_active = index == app.active;
+    app.tabs.erase(app.tabs.begin() + index);
+    if (index < app.active || app.active >= static_cast<int>(app.tabs.size())) --app.active;
+    if (was_active && app.focused) cur(app).term.focus(true);
+    layout(app);
+    update_title(app);
+    update_icon(app); // before this the window still held the closed tab's icon
+    update_progress(app);
+}

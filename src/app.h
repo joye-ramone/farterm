@@ -1,0 +1,315 @@
+// What the parts of the window share: the state of the application (App), of a
+// tab (Session), and the functions one part calls in another. Each function is
+// described where it is defined.
+
+#pragma once
+
+#include "config.h"
+#include "conpty.h"
+#include "image.h"
+#include "renderer.h"
+#include "terminal.h"
+
+#include <windows.h>
+#include <windowsx.h>
+#include <dwmapi.h>
+#include <shobjidl.h>
+#include <shellapi.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+inline constexpr UINT  kMsgPtyData = WM_APP + 1;      // lParam = session id
+inline constexpr UINT  kMsgChildExit = WM_APP + 2;    // lParam = session id
+inline constexpr UINT  kMsgImageDecoded = WM_APP + 3; // lParam = DecodedImage*
+inline constexpr UINT_PTR kSettleTimer = 1;
+inline constexpr UINT_PTR kBlinkTimer = 2;
+inline constexpr UINT     kSettleTickMs = 20;
+inline constexpr ULONGLONG kSettleQuietMs = 60;  // output must be quiet this long before the image is pinned
+inline constexpr ULONGLONG kSettleMaxMs = 300;   // ...but never wait longer than this
+inline constexpr int   kWheelLines = 3;
+inline constexpr float kMinFontPt = 6.0f;
+inline constexpr float kMaxFontPt = 72.0f;
+inline constexpr size_t kMaxPasteChars = 1 << 20;
+
+// What a cell looked like when the image over it was pinned.
+struct CellSig {
+    uint32_t ch;
+    uint32_t fg;
+    uint32_t bg;
+    bool operator==(const CellSig&) const = default;
+};
+
+// The one image overlay (see ImageCommand in terminal.h).
+//
+// The image is anchored to screen cells, not to text, so something has to
+// decide when it is stale. Rule: once the screen has settled after the request,
+// remember what is under the image; from then on the image shows only on cells
+// that still hold exactly that. A dialog drawn over the panel, Ctrl+O, a viewer
+// opened on top: the application just draws, and its cells show through. When
+// it restores the old cells, the image is back. No cooperation needed.
+//
+// One change is not "something else": the shadow Far lays beside a dialog. It
+// keeps the character and darkens the colours by a fixed rule, so it can be
+// told apart from any other drawing; there the image stays, darkened too.
+//
+// "Settled" is a pause in output, because the inbox ConPTY delivers an unknown
+// OSC a frame ahead of the text that was written before it.
+struct Overlay {
+    bool         active = false;
+    uint64_t     id = 0; // one per request
+    int          col = 0;
+    int          row = 0;
+    int          cols = 0;
+    int          rows = 0;
+    std::wstring path;
+
+    bool                 pinned = false;
+    ULONGLONG            requested_at = 0;
+    std::vector<CellSig> under; // cols * rows, valid once pinned
+    std::vector<uint8_t> mask;  // scratch for painting
+
+    std::unique_ptr<DecodedImage> image; // null until the first decode arrives
+    uint64_t                      pixels_id = 0;
+    int                           decode_cell_w = 0; // cell size the last decode was asked for
+    int                           decode_cell_h = 0;
+};
+
+// One tab: a child process on its own pseudoconsole, and everything that belongs to it.
+struct Session {
+    uint64_t     id = 0; // tag of this session's window messages
+    std::wstring name;   // profile it was opened from: the tab's label until the program sets a title
+    std::wstring custom_name; // the name the user gave the tab; wins over both
+    HICON        icon_big = nullptr;   // the icon of the program it was started with, if it has one
+    HICON        icon_small = nullptr;
+    Terminal    term;
+    ConPty      pty;
+    std::string io_buf;
+    int         mouse_row = -1;
+    int         mouse_col = -1;
+
+    Overlay   overlay;
+    bool      decoding = false;     // one decode in flight at most...
+    bool      decode_again = false; // ...and at most one more queued behind it
+    uint64_t  decode_id = 0;        // id of the decode in flight
+    uint64_t  decode_for = 0;       // overlay request that decode was started for
+    ULONGLONG last_output_at = 0;
+
+    Session() = default;
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+    ~Session() {
+        if (icon_big) DestroyIcon(icon_big);
+        if (icon_small) DestroyIcon(icon_small);
+    }
+};
+
+// Text selected with the mouse, in cells of the window as it is scrolled now.
+// The selection is dropped as soon as one of its rows changes.
+struct Selection {
+    bool active = false;   // something is selected
+    bool dragging = false; // the button is still down
+    int  anchor_row = 0;
+    int  anchor_col = 0;
+    int  row = 0;
+    int  col = 0;
+};
+
+// Opt-in timing log: set FARTERM_PERF to a file path and a summary is written
+// there when the window closes. Costs nothing when the variable is not set.
+struct Perf {
+    bool         on = false;
+    std::wstring path;
+    double       ticks_per_ms = 1.0;
+    int64_t      key_at = 0;    // a key-down is waiting for the application's answer
+    int64_t      output_at = 0; // ...and this is when the first output after it arrived
+    std::vector<float> draw_ms, present_ms, rows_painted;
+    std::vector<float> key_to_output_ms, output_to_frame_ms, key_to_frame_ms;
+
+    static int64_t now() {
+        LARGE_INTEGER t;
+        QueryPerformanceCounter(&t);
+        return t.QuadPart;
+    }
+    double ms_since(int64_t t) const { return static_cast<double>(now() - t) / ticks_per_ms; }
+
+    void init() {
+        wchar_t     buf[MAX_PATH];
+        const DWORD n = GetEnvironmentVariableW(L"FARTERM_PERF", buf, MAX_PATH);
+        if (n == 0 || n >= MAX_PATH) return;
+        path.assign(buf, n);
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        ticks_per_ms = static_cast<double>(f.QuadPart) / 1000.0;
+        on = true;
+    }
+
+    static void line(FILE* f, const char* name, std::vector<float>& v) {
+        if (v.empty()) {
+            std::fprintf(f, "%-22s n=0\n", name);
+            return;
+        }
+        std::sort(v.begin(), v.end());
+        double sum = 0;
+        for (const float x : v) sum += x;
+        const auto at = [&](double q) { return v[static_cast<size_t>(q * static_cast<double>(v.size() - 1))]; };
+        std::fprintf(f, "%-22s n=%-6zu avg=%8.3f  p50=%8.3f  p95=%8.3f  max=%8.3f\n", name, v.size(),
+                     sum / static_cast<double>(v.size()), at(0.5), at(0.95), v.back());
+    }
+
+    void write() {
+        if (!on) return;
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, path.c_str(), L"w") != 0 || !f) return;
+        std::fprintf(f, "milliseconds, except rows_painted\n");
+        line(f, "draw_ms", draw_ms);
+        line(f, "present_ms", present_ms);
+        line(f, "rows_painted", rows_painted);
+        line(f, "key_to_output_ms", key_to_output_ms);
+        line(f, "output_to_frame_ms", output_to_frame_ms);
+        line(f, "key_to_frame_ms", key_to_frame_ms);
+        std::fclose(f);
+    }
+};
+
+// What is being typed into the title bar, if anything. While it is, the
+// keyboard belongs to the bar and nothing reaches the application.
+enum class Entry { None, Rename, Find };
+
+struct App {
+    HWND     hwnd = nullptr;
+    Config   cfg;
+    Renderer renderer;
+
+    std::vector<std::unique_ptr<Session>> tabs;
+    int          active = 0;
+    uint64_t     next_session_id = 1;
+    std::wstring command;     // the command line farterm was started with, or the configured default
+    std::wstring new_command; // what "+" and Ctrl+Shift+T run...
+    std::wstring new_name;    // ...and the profile it came from, if any
+
+    bool      ready = false;
+    bool      focused = false;
+    wchar_t   key_char[512] = {}; // character sent with each key-down, replayed on its key-up
+    UINT      swallow_up_vk = 0;  // key-up of a shortcut we handled ourselves
+    bool      swallow_rbutton_up = false;
+    bool      swallow_lbutton_up = false; // the press went to the scrollbar: so does the release
+    int       wheel_accum = 0;
+    Selection sel;
+
+    int    tab_first = 0;           // first tab shown when they do not all fit
+    BarHit hot;                     // part of the bar under the pointer
+    BarHit down;                    // part of the bar being pressed
+    bool   tracking_bar = false;    // waiting for the pointer to leave the window buttons
+    bool   tracking_client = false; // ...or the rest of the window
+
+    int  drag_tab = -1; // tab being dragged to a new place
+    int  drag_from_x = 0;
+    bool drag_moved = false;
+
+    bool scroll_hot = false;  // the pointer is on the scrollbar
+    bool scroll_drag = false; // the thumb is being dragged...
+    int  scroll_grab = 0;     // ...by this point of it, measured from its top
+
+    Entry        entry = Entry::None;
+    std::wstring entry_text;
+    uint64_t     rename_id = 0; // session whose name is being typed
+    bool         find_failed = false;
+    bool         has_match = false;
+    uint64_t     match_row0 = 0; // rows by name: row + Terminal::history_dropped()
+    uint64_t     match_row1 = 0;
+    int          match_col0 = 0;
+    int          match_col1 = 0;
+
+    UINT blink_ms = 0;    // half period of the cursor blink; 0 = steady
+    bool blink_on = true; // the cursor is in its visible half
+
+    Perf perf;
+
+    std::vector<uint8_t>      damage;     // scratch: rows the terminal reported as changed
+    std::vector<uint8_t>      paint_rows; // scratch: rows the current WM_PAINT has to draw
+    std::vector<std::wstring> titles;     // scratch: tab bar labels
+    std::vector<TabProgress>  progress;   // scratch: tab bar progress lines
+    Microsoft::WRL::ComPtr<ITaskbarList3> taskbar; // made when the first progress report arrives
+
+    uint64_t next_image_id = 0;
+    uint64_t next_decode_id = 0;
+    uint64_t next_pixels_id = 0;
+};
+
+inline Session& cur(App& app) {
+    return *app.tabs[static_cast<size_t>(app.active)];
+}
+
+inline Session* find_session(App& app, uint64_t id) {
+    for (const auto& s : app.tabs)
+        if (s->id == id) return s.get();
+    return nullptr;
+}
+
+// window.cpp - invalidation, painting, the grid's size, the frame, the window procedure
+void invalidate_all(App& app);
+void invalidate_bar(App& app);
+void invalidate_scrollbar(App& app);
+BarHit bar_hit(App& app, int x, int y);
+Renderer::BarLayout bar_layout(App& app);
+void show_active_tab(App& app);
+int shown_history(const Session& s);
+void invalidate_rows(App& app, int first, int end);
+void redraw_if_dirty(App& app);
+void restart_blink(App& app);
+void update_title(App& app);
+void grid_size(App& app, int& cols, int& rows);
+SIZE window_size_for_grid(App& app, int cols, int rows);
+void layout(App& app);
+void zoom(App& app, int steps);
+void update_border(App& app);
+void set_bar_state(App& app, BarHit hot, BarHit down);
+void press_bar_part(App& app, BarHit part);
+LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
+// input.cpp - keyboard, mouse, selection and clipboard
+void sel_range(const Selection& s, int& r0, int& c0, int& r1, int& c1);
+void clear_selection(App& app);
+void copy_selection(App& app, bool keep);
+void send_char(App& app, wchar_t ch);
+void paste(App& app);
+void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp);
+void forward_button(App& app, int button, bool pressed, LPARAM lp);
+bool mouse_selects(App& app, WPARAM wp);
+void on_lbutton_down(App& app, WPARAM wp, LPARAM lp, bool double_click);
+void on_mouse_move(App& app, LPARAM lp);
+void on_lbutton_up(App& app, LPARAM lp);
+void on_mouse_wheel(App& app, WPARAM wp, LPARAM lp);
+void on_drop(App& app, HDROP drop);
+
+// entry.cpp - typing into the title bar: a tab's name, the text to search for
+void end_entry(App& app, bool keep);
+void start_rename(App& app, int index);
+void start_find(App& app);
+void entry_char(App& app, wchar_t ch);
+void entry_key(App& app, UINT vk, bool ctrl, bool shift, const wchar_t* chars, int count);
+
+// overlay.cpp - the picture over the cells
+void clear_overlay(App& app, Session& s);
+void request_decode(App& app, Session& s);
+void apply_image_command(App& app, Session& s, const ImageCommand& cmd);
+bool settle_overlay(Session& s);
+void on_image_decoded(App& app, std::unique_ptr<DecodedImage> result);
+bool overlay_view(Session& s, OverlayView& view, const uint32_t* palette);
+
+// tabs.cpp - tabs, the taskbar icon and progress
+const TabProfile* find_profile(const Config& cfg, const std::wstring& name);
+const std::wstring& tab_label(const Session& s);
+void move_tab(App& app, int from, int to);
+void update_icon(App& app);
+void update_progress(App& app);
+void open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir = std::wstring());
+void new_tab(App& app);
+void show_profile_menu(App& app, int x, int y);
+void switch_tab(App& app, int index);
+void close_tab(App& app, int index);

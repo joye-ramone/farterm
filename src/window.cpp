@@ -1,0 +1,644 @@
+// The window itself: what gets invalidated and painted, the grid's size, the
+// frame without a Win32 caption, and the window procedure.
+
+#include "app.h"
+
+void invalidate_all(App& app) {
+    InvalidateRect(app.hwnd, nullptr, FALSE);
+}
+
+void invalidate_bar(App& app) {
+    RECT rc{};
+    GetClientRect(app.hwnd, &rc);
+    rc.bottom = app.renderer.top_inset();
+    InvalidateRect(app.hwnd, &rc, FALSE);
+}
+
+void invalidate_scrollbar(App& app) {
+    RECT rc{};
+    GetClientRect(app.hwnd, &rc);
+    rc.left = rc.right - app.renderer.scrollbar_width();
+    rc.top = app.renderer.top_inset();
+    InvalidateRect(app.hwnd, &rc, FALSE);
+}
+
+BarHit bar_hit(App& app, int x, int y) {
+    return app.renderer.bar_at(x, y, static_cast<int>(app.tabs.size()), app.tab_first, app.entry == Entry::Find);
+}
+
+Renderer::BarLayout bar_layout(App& app) {
+    return app.renderer.bar_layout(static_cast<int>(app.tabs.size()), app.tab_first, app.entry == Entry::Find);
+}
+
+// When the tabs do not all fit: keeps the active one among those shown.
+void show_active_tab(App& app) {
+    const Renderer::BarLayout l = bar_layout(app);
+    int first = l.first;
+    if (app.active < first) first = app.active;
+    if (app.active >= first + l.shown) first = app.active - l.shown + 1;
+    app.tab_first = std::max(0, first);
+}
+
+// History that can be scrolled to: none on the alternate screen.
+int shown_history(const Session& s) {
+    return s.term.alt_screen() ? 0 : s.term.history_size();
+}
+
+// Rows [first, end) of the active tab.
+void invalidate_rows(App& app, int first, int end) {
+    const Terminal& term = cur(app).term;
+    first = std::max(first, 0);
+    end = std::min(end, term.rows());
+    if (end <= first) return;
+    const RECT band = app.renderer.rows_rect(first, end, term.cols(), term.rows());
+    InvalidateRect(app.hwnd, &band, FALSE);
+}
+
+// Invalidates what the active terminal changed: the whole window, or only the
+// bands of the rows that did. WM_PAINT then redraws exactly the rows in the
+// update region. A selection whose text changed under it is dropped.
+void redraw_if_dirty(App& app) {
+    bool all = false;
+    if (!cur(app).term.take_damage(app.damage, all)) return;
+
+    if (app.sel.active || app.sel.dragging) {
+        int r0, c0, r1, c1;
+        sel_range(app.sel, r0, c0, r1, c1);
+        bool hit = all;
+        for (int r = r0; r <= r1 && !hit; ++r)
+            hit = r >= 0 && r < static_cast<int>(app.damage.size()) && app.damage[static_cast<size_t>(r)];
+        if (hit) clear_selection(app);
+    }
+
+    if (all) {
+        invalidate_all(app);
+        return;
+    }
+    const int rows = static_cast<int>(app.damage.size());
+    for (int r = 0; r < rows;) {
+        if (!app.damage[static_cast<size_t>(r)]) {
+            ++r;
+            continue;
+        }
+        int end = r + 1;
+        while (end < rows && app.damage[static_cast<size_t>(end)]) ++end;
+        invalidate_rows(app, r, end);
+        r = end;
+    }
+}
+
+// --- Cursor blink ---
+
+static void invalidate_cursor_row(App& app) {
+    const Terminal& term = cur(app).term;
+    if (term.cursor_visible()) invalidate_rows(app, term.cursor_view_row(), term.cursor_view_row() + 1);
+}
+
+// Shows the cursor and starts its blink period over (typing keeps it lit).
+void restart_blink(App& app) {
+    KillTimer(app.hwnd, kBlinkTimer);
+    if (!app.blink_on) {
+        app.blink_on = true;
+        invalidate_cursor_row(app);
+    }
+    if (app.focused && app.blink_ms > 0) SetTimer(app.hwnd, kBlinkTimer, app.blink_ms, nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// The window's size and the grid that fits it
+// ---------------------------------------------------------------------------
+
+void update_title(App& app) {
+    SetWindowTextW(app.hwnd, tab_label(cur(app)).c_str());
+}
+
+// Outer size of the window whose client area is w x h. The client area reaches
+// the window's top edge (see on_nccalcsize), so only the other three sides add to it.
+static SIZE window_size_for(HWND hwnd, int w, int h) {
+    RECT rc{0, 0, w, h};
+    AdjustWindowRectExForDpi(&rc, static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE)), FALSE,
+                             static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)), GetDpiForWindow(hwnd));
+    return SIZE{rc.right - rc.left, rc.bottom};
+}
+
+// The grid that fits the client area beside the title bar and the scrollbar.
+void grid_size(App& app, int& cols, int& rows) {
+    RECT rc{};
+    GetClientRect(app.hwnd, &rc);
+    cols = std::max(2, (static_cast<int>(rc.right) - app.renderer.scrollbar_width()) / app.renderer.cell_width());
+    rows = std::max(1, (static_cast<int>(rc.bottom) - app.renderer.bar_height()) / app.renderer.cell_height());
+}
+
+// Outer size of the window that holds a grid of cols x rows.
+SIZE window_size_for_grid(App& app, int cols, int rows) {
+    return window_size_for(app.hwnd, cols * app.renderer.cell_width() + app.renderer.scrollbar_width(),
+                           rows * app.renderer.cell_height() + app.renderer.bar_height());
+}
+
+// Fits the grid to the client area and tells every tab's libvterm and ConPTY.
+// The title bar takes a strip at the top, the scrollbar one at the right.
+void layout(App& app) {
+    RECT rc{};
+    GetClientRect(app.hwnd, &rc);
+    if (rc.right <= 0 || rc.bottom <= 0 || app.tabs.empty()) return;
+    const int inset = app.renderer.bar_height();
+    app.renderer.set_top_inset(inset);
+    app.renderer.resize(static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom));
+
+    int cols, rows;
+    grid_size(app, cols, rows);
+    app.has_match = false; // the rows it named are not where they were
+    show_active_tab(app);
+    for (const auto& s : app.tabs) {
+        if (cols != s->term.cols() || rows != s->term.rows()) {
+            clear_overlay(app, *s); // its cell coordinates mean nothing in the new grid
+            s->term.resize(cols, rows);
+            s->pty.resize(cols, rows);
+        } else if (s->overlay.active && (s->overlay.decode_cell_w != app.renderer.cell_width() ||
+                                         s->overlay.decode_cell_h != app.renderer.cell_height())) {
+            request_decode(app, *s); // same grid, new cell size (zoom, DPI): decode again at that size
+        }
+    }
+    clear_selection(app);
+    bool all = false;
+    cur(app).term.take_damage(app.damage, all); // everything is redrawn anyway
+    invalidate_all(app);
+}
+
+// Ctrl+Wheel: one point per notch. A normal window grows or shrinks around the
+// same grid, so the application is not resized (and conhost does not reflow);
+// a maximized window keeps its size and changes the grid instead.
+void zoom(App& app, int steps) {
+    const float pt = std::clamp(app.renderer.font_pt() + static_cast<float>(steps), kMinFontPt, kMaxFontPt);
+    if (pt == app.renderer.font_pt()) return;
+    const int cols = cur(app).term.cols();
+    const int rows = cur(app).term.rows();
+    if (!app.renderer.set_font_pt(pt)) return;
+
+    if (!IsZoomed(app.hwnd)) {
+        const SIZE size = window_size_for_grid(app, cols, rows);
+        SetWindowPos(app.hwnd, nullptr, 0, 0, size.cx, size.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    layout(app);
+}
+
+static void drain_pty(App& app, Session& s) {
+    s.pty.take_output(s.io_buf);
+    if (s.io_buf.empty()) return;
+    const bool active = &s == &cur(app);
+    s.last_output_at = GetTickCount64();
+    if (active && app.perf.key_at && !app.perf.output_at) app.perf.output_at = Perf::now();
+    s.term.feed(s.io_buf.data(), s.io_buf.size());
+
+    ImageCommand cmd;
+    if (s.term.take_image_command(cmd)) apply_image_command(app, s, cmd);
+    if (s.term.take_title_changed()) {
+        if (active) update_title(app);
+        invalidate_bar(app); // the bar shows every tab's title
+    }
+    if (s.term.take_report_changed()) {
+        invalidate_bar(app); // ...and every tab's progress
+        update_progress(app);
+    }
+    if (active) redraw_if_dirty(app); // a background tab is drawn in full when it comes forward
+}
+
+// The update region says what to draw: the row bands invalidated by
+// redraw_if_dirty, plus anything the system or the other code paths invalidated.
+static void on_paint(App& app) {
+    const HRGN region = CreateRectRgn(0, 0, 0, 0);
+    const int  kind = GetUpdateRgn(app.hwnd, region, FALSE); // before BeginPaint, which empties it
+    PAINTSTRUCT ps;
+    BeginPaint(app.hwnd, &ps);
+
+    Session&  s = cur(app);
+    const int cols = s.term.cols();
+    const int rows = s.term.rows();
+    bool      everything = kind == ERROR || kind == NULLREGION;
+    bool      bar = false;
+    if (!everything) {
+        // The margins around the grid are only drawn by a full frame; the title
+        // bar can be redrawn on its own.
+        RECT client{};
+        GetClientRect(app.hwnd, &client);
+        const RECT grid = app.renderer.rows_rect(0, rows, cols, rows);
+        const RECT strip{0, 0, client.right, app.renderer.top_inset()};
+        const RECT above{0, strip.bottom, client.right, grid.top};
+        const RECT below{0, grid.bottom, client.right, client.bottom};
+        everything = (above.bottom > above.top && RectInRegion(region, &above)) ||
+                     (below.bottom > below.top && RectInRegion(region, &below));
+        bar = strip.bottom > 0 && RectInRegion(region, &strip);
+    }
+    if (!everything) {
+        app.paint_rows.assign(static_cast<size_t>(rows), 0);
+        int count = 0;
+        for (int r = 0; r < rows; ++r) {
+            const RECT band = app.renderer.rows_rect(r, r + 1, cols, rows);
+            if (RectInRegion(region, &band)) {
+                app.paint_rows[static_cast<size_t>(r)] = 1;
+                ++count;
+            }
+        }
+        everything = count == rows && bar;
+    }
+    DeleteObject(region);
+
+    FrameInfo   frame;
+    OverlayView view;
+    frame.focused = app.focused;
+    frame.cursor_on = !app.focused || app.blink_on;
+    frame.overlay = overlay_view(s, view, app.cfg.term.palette) ? &view : nullptr;
+    frame.only_rows = everything ? nullptr : app.paint_rows.data();
+    if (app.sel.active) {
+        frame.selection = true;
+        sel_range(app.sel, frame.sel_row0, frame.sel_col0, frame.sel_row1, frame.sel_col1);
+    }
+    if (app.has_match && app.match_row0 >= s.term.history_dropped()) {
+        frame.match = true;
+        frame.match_row0 = s.term.view_row_of(static_cast<int>(app.match_row0 - s.term.history_dropped()));
+        frame.match_row1 = s.term.view_row_of(static_cast<int>(app.match_row1 - s.term.history_dropped()));
+        frame.match_col0 = app.match_col0;
+        frame.match_col1 = app.match_col1;
+    }
+    frame.history = shown_history(s);
+    frame.scroll_offset = s.term.scroll_offset();
+    frame.scroll_hot = app.scroll_hot || app.scroll_drag;
+
+    app.titles.clear();
+    for (const auto& tab : app.tabs) app.titles.push_back(tab_label(*tab));
+    frame.bar.tabs = &app.titles;
+    app.progress.clear();
+    for (const auto& tab : app.tabs)
+        app.progress.push_back(TabProgress{static_cast<uint8_t>(tab->term.progress_state()),
+                                           static_cast<uint8_t>(tab->term.progress_percent())});
+    frame.bar.progress = &app.progress;
+    frame.bar.active = app.active;
+    frame.bar.first = app.tab_first;
+    frame.bar.hot = app.hot;
+    frame.bar.pressed = app.down.part != BarPart::None && app.down == app.hot;
+    frame.bar.maximized = IsZoomed(app.hwnd) != FALSE;
+    if (app.entry == Entry::Rename) {
+        for (int i = 0; i < static_cast<int>(app.tabs.size()); ++i)
+            if (app.tabs[static_cast<size_t>(i)]->id == app.rename_id) frame.bar.edit_tab = i;
+        frame.bar.edit_text = &app.entry_text;
+    } else if (app.entry == Entry::Find) {
+        frame.bar.find = true;
+        frame.bar.find_text = &app.entry_text;
+        frame.bar.find_failed = app.find_failed;
+    }
+    frame.draw_bar = bar;
+    app.renderer.paint(s.term, frame);
+    EndPaint(app.hwnd, &ps);
+
+    if (app.perf.on) {
+        Perf& p = app.perf;
+        int   painted = rows;
+        if (!everything) {
+            painted = 0;
+            for (const uint8_t flag : app.paint_rows) painted += flag;
+        }
+        p.draw_ms.push_back(static_cast<float>(app.renderer.last_draw_ms()));
+        p.present_ms.push_back(static_cast<float>(app.renderer.last_present_ms()));
+        p.rows_painted.push_back(static_cast<float>(painted));
+        if (p.key_at && p.output_at) { // the first frame that shows the answer to a key
+            p.key_to_output_ms.push_back(static_cast<float>(static_cast<double>(p.output_at - p.key_at) / p.ticks_per_ms));
+            p.output_to_frame_ms.push_back(static_cast<float>(p.ms_since(p.output_at)));
+            p.key_to_frame_ms.push_back(static_cast<float>(p.ms_since(p.key_at)));
+            p.key_at = 0;
+            p.output_at = 0;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The window frame. The window keeps its standard styles, so the system still
+// gives it resize borders, a shadow, snapping and the minimize / maximize
+// animations; only the caption is taken away and replaced by farterm's bar.
+// ---------------------------------------------------------------------------
+
+// The thin line around a window that is not maximized. The system draws it,
+// following the window's rounded corners; farterm picks the colour: a clear
+// gray for the active window, a faint one otherwise. (Windows 11; older systems
+// ignore the request and keep their own border.)
+void update_border(App& app) {
+    const COLORREF rgb = app.focused ? RGB(0x78, 0x78, 0x78) : RGB(0x40, 0x40, 0x40);
+    DwmSetWindowAttribute(app.hwnd, DWMWA_BORDER_COLOR, &rgb, sizeof(rgb));
+}
+
+// Thickness of the resize border the system puts around a sizable window.
+static int frame_thickness(HWND hwnd) {
+    const UINT dpi = GetDpiForWindow(hwnd);
+    return GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+}
+
+// The client area starts at the window's top edge: no caption, no top border.
+static LRESULT on_nccalcsize(HWND hwnd, WPARAM wp, LPARAM lp) {
+    if (!wp) return DefWindowProcW(hwnd, WM_NCCALCSIZE, wp, lp);
+    auto*         params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
+    const LONG    top = params->rgrc[0].top;
+    const LRESULT result = DefWindowProcW(hwnd, WM_NCCALCSIZE, wp, lp); // left, right and bottom borders
+    if (result != 0) return result;
+    params->rgrc[0].top = top;
+    // A maximized window hangs over the screen edges by the border's thickness;
+    // without this the top of the bar would be off screen.
+    if (IsZoomed(hwnd)) params->rgrc[0].top += frame_thickness(hwnd);
+    return 0;
+}
+
+// Tells the system what each part of the bar is. The window buttons are
+// reported as the real ones (so Windows 11 offers its snap layouts on the
+// maximize button), the bare bar as the caption (drag, double-click, system menu).
+static LRESULT on_nchittest(App& app, WPARAM wp, LPARAM lp) {
+    const LRESULT hit = DefWindowProcW(app.hwnd, WM_NCHITTEST, wp, lp);
+    POINT         pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    ScreenToClient(app.hwnd, &pt);
+    // The top resize border has no frame of its own: it is the top few pixels of the bar.
+    const bool top_edge = !IsZoomed(app.hwnd) && pt.y < std::max(3, frame_thickness(app.hwnd) / 2);
+    if (hit == HTLEFT && top_edge) return HTTOPLEFT;
+    if (hit == HTRIGHT && top_edge) return HTTOPRIGHT;
+    if (hit != HTCLIENT) return hit; // the side and bottom borders
+    if (pt.y >= app.renderer.top_inset()) return HTCLIENT;
+    if (top_edge) return HTTOP;
+    switch (bar_hit(app, pt.x, pt.y).part) {
+    case BarPart::Min: return HTMINBUTTON;
+    case BarPart::Max: return HTMAXBUTTON;
+    case BarPart::Close: return HTCLOSE;
+    case BarPart::None: return HTCAPTION;
+    default: return HTCLIENT; // tabs, their crosses, the arrows, the "+", the search box: ordinary clicks
+    }
+}
+
+static BarHit button_from_hit(WPARAM hit) {
+    switch (hit) {
+    case HTMINBUTTON: return BarHit{BarPart::Min};
+    case HTMAXBUTTON: return BarHit{BarPart::Max};
+    case HTCLOSE: return BarHit{BarPart::Close};
+    default: return BarHit{};
+    }
+}
+
+void set_bar_state(App& app, BarHit hot, BarHit down) {
+    if (hot == app.hot && down == app.down) return;
+    app.hot = hot;
+    app.down = down;
+    invalidate_bar(app);
+}
+
+// What a part of the bar does when it is clicked.
+void press_bar_part(App& app, BarHit part) {
+    switch (part.part) {
+    case BarPart::Min:
+        set_bar_state(app, BarHit{}, BarHit{});
+        ShowWindow(app.hwnd, SW_MINIMIZE);
+        break;
+    case BarPart::Max:
+        set_bar_state(app, BarHit{}, BarHit{});
+        ShowWindow(app.hwnd, IsZoomed(app.hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+        break;
+    case BarPart::Close:
+        set_bar_state(app, BarHit{}, BarHit{});
+        PostMessageW(app.hwnd, WM_CLOSE, 0, 0);
+        break;
+    case BarPart::TabClose: close_tab(app, part.tab); break; // may close the window
+    case BarPart::New: new_tab(app); break;
+    case BarPart::Earlier:
+    case BarPart::Later: {
+        const Renderer::BarLayout l = bar_layout(app);
+        app.tab_first = app.renderer
+                            .bar_layout(static_cast<int>(app.tabs.size()),
+                                        std::max(0, l.first + (part.part == BarPart::Earlier ? -1 : 1)),
+                                        app.entry == Entry::Find)
+                            .first;
+        invalidate_bar(app);
+        break;
+    }
+    default: break;
+    }
+}
+
+LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        auto* create = reinterpret_cast<CREATESTRUCTW*>(lp);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    if (msg == WM_NCCALCSIZE) return on_nccalcsize(hwnd, wp, lp);
+    auto* app = reinterpret_cast<App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!app || !app->ready) {
+        if (msg == WM_DESTROY) PostQuitMessage(0);
+        if (msg == kMsgImageDecoded) delete reinterpret_cast<DecodedImage*>(lp);
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    switch (msg) {
+    case kMsgPtyData:
+        if (Session* s = find_session(*app, static_cast<uint64_t>(lp))) drain_pty(*app, *s);
+        return 0;
+
+    case kMsgChildExit:
+        if (Session* s = find_session(*app, static_cast<uint64_t>(lp))) {
+            drain_pty(*app, *s);
+            for (int i = 0; i < static_cast<int>(app->tabs.size()); ++i)
+                if (app->tabs[static_cast<size_t>(i)].get() == s) {
+                    close_tab(*app, i);
+                    break;
+                }
+        }
+        return 0;
+
+    case kMsgImageDecoded:
+        on_image_decoded(*app, std::unique_ptr<DecodedImage>(reinterpret_cast<DecodedImage*>(lp)));
+        return 0;
+
+    case WM_TIMER:
+        if (wp == kSettleTimer) {
+            bool waiting = false;
+            for (const auto& s : app->tabs) waiting = settle_overlay(*s) || waiting;
+            if (!waiting) KillTimer(hwnd, kSettleTimer);
+        } else if (wp == kBlinkTimer) {
+            app->blink_on = !app->blink_on;
+            invalidate_cursor_row(*app);
+        }
+        return 0;
+
+    case WM_NCHITTEST:
+        return on_nchittest(*app, wp, lp);
+
+    // The window buttons are in the non-client area as far as the system knows,
+    // but farterm draws and presses them itself: DefWindowProc must not see the
+    // clicks, or it would paint its own old-style buttons over the bar.
+    case WM_NCMOUSEMOVE: {
+        const BarHit button = button_from_hit(wp);
+        set_bar_state(*app, button, app->down == button ? button : BarHit{});
+        if (app->scroll_hot) {
+            app->scroll_hot = false;
+            invalidate_scrollbar(*app);
+        }
+        if (button.part != BarPart::None && !app->tracking_bar) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE | TME_NONCLIENT, hwnd, 0};
+            app->tracking_bar = TrackMouseEvent(&track) != FALSE;
+        }
+        break;
+    }
+    case WM_NCMOUSELEAVE:
+        app->tracking_bar = false;
+        set_bar_state(*app, BarHit{}, BarHit{});
+        return 0;
+    case WM_MOUSELEAVE: // the pointer left the client area: nothing in it is lit any more
+        app->tracking_client = false;
+        set_bar_state(*app, BarHit{}, app->down);
+        if (app->scroll_hot) {
+            app->scroll_hot = false;
+            invalidate_scrollbar(*app);
+        }
+        return 0;
+    case WM_CAPTURECHANGED: // something else took the mouse: whatever was dragged or pressed is let go
+        if (reinterpret_cast<HWND>(lp) != hwnd) {
+            app->drag_tab = -1;
+            if (app->scroll_drag) invalidate_scrollbar(*app);
+            app->scroll_drag = false;
+            set_bar_state(*app, app->hot, BarHit{});
+        }
+        break;
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+        if (app->entry == Entry::Rename) end_entry(*app, true); // a click outside the name ends the typing
+        if (const BarHit button = button_from_hit(wp); button.part != BarPart::None) {
+            set_bar_state(*app, button, button);
+            return 0;
+        }
+        break;
+    case WM_NCLBUTTONUP:
+        if (const BarHit button = button_from_hit(wp); button.part != BarPart::None) {
+            const bool pressed = app->down == button;
+            set_bar_state(*app, button, BarHit{});
+            if (pressed) press_bar_part(*app, button);
+            return 0;
+        }
+        break;
+
+    case WM_GETMINMAXINFO: { // keep the bar's buttons and a few cells on screen
+        auto*      info = reinterpret_cast<MINMAXINFO*>(lp);
+        const SIZE size = window_size_for(hwnd, 5 * app->renderer.button_width() + 16 * app->renderer.cell_width(),
+                                          app->renderer.bar_height() + 3 * app->renderer.cell_height());
+        info->ptMinTrackSize.x = size.cx;
+        info->ptMinTrackSize.y = size.cy;
+        return 0;
+    }
+
+    case WM_PAINT:
+        on_paint(*app);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED) layout(*app);
+        return 0;
+
+    case WM_DPICHANGED: {
+        app->renderer.set_dpi(HIWORD(wp));
+        const RECT* rc = reinterpret_cast<const RECT*>(lp);
+        SetWindowPos(hwnd, nullptr, rc->left, rc->top, rc->right - rc->left, rc->bottom - rc->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        layout(*app);
+        return 0;
+    }
+
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+        if (app->tabs.empty()) return 0;
+        app->focused = msg == WM_SETFOCUS;
+        cur(*app).term.focus(app->focused);
+        restart_blink(*app); // without focus the cursor is a steady outline
+        invalidate_bar(*app); // ...the bar is gray
+        update_border(*app);  // ...and so is the line around the window
+        redraw_if_dirty(*app);
+        return 0;
+
+    // Every key goes to the application, apart from the few on_key keeps.
+    // Nothing reaches DefWindowProc, so Alt+F4, F10, Alt+Space and a bare Alt
+    // stay Far's to use.
+    case WM_KEYDOWN:
+    case WM_KEYUP:
+    case WM_SYSKEYDOWN:
+    case WM_SYSKEYUP:
+        on_key(*app, msg, wp, lp);
+        return 0;
+    case WM_CHAR:
+    case WM_SYSCHAR: // no key-down claimed it: IME text
+        if (app->entry != Entry::None)
+            entry_char(*app, static_cast<wchar_t>(wp));
+        else
+            send_char(*app, static_cast<wchar_t>(wp));
+        return 0;
+    case WM_DEADCHAR:
+    case WM_SYSDEADCHAR:
+        return 0;
+    case WM_SYSCOMMAND:
+        if ((wp & 0xFFF0) == SC_KEYMENU) return 0; // no keyboard-activated system menu
+        break;
+
+    case WM_MOUSEMOVE:
+        on_mouse_move(*app, lp);
+        return 0;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+        on_lbutton_down(*app, wp, lp, msg == WM_LBUTTONDBLCLK);
+        return 0;
+    case WM_LBUTTONUP:
+        on_lbutton_up(*app, lp);
+        return 0;
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONDBLCLK:
+        if (GET_Y_LPARAM(lp) < app->renderer.top_inset()) { // middle-click on a tab closes it
+            const BarHit hit = bar_hit(*app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit.tab >= 0) close_tab(*app, hit.tab);
+            return 0;
+        }
+        forward_button(*app, 2, true, lp);
+        return 0;
+    case WM_MBUTTONUP:
+        forward_button(*app, 2, false, lp);
+        return 0;
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONDBLCLK:
+        if (GET_Y_LPARAM(lp) < app->renderer.top_inset()) return 0;
+        if (mouse_selects(*app, wp)) { // copy what is selected, else paste
+            app->swallow_rbutton_up = true;
+            if (app->sel.active)
+                copy_selection(*app, false);
+            else
+                paste(*app);
+            return 0;
+        }
+        forward_button(*app, 3, true, lp);
+        return 0;
+    case WM_RBUTTONUP:
+        if (app->swallow_rbutton_up) {
+            app->swallow_rbutton_up = false;
+            return 0;
+        }
+        if (GET_Y_LPARAM(lp) < app->renderer.top_inset()) {
+            if (bar_hit(*app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)).part == BarPart::New)
+                show_profile_menu(*app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            return 0;
+        }
+        forward_button(*app, 3, false, lp);
+        return 0;
+    case WM_MOUSEWHEEL:
+        on_mouse_wheel(*app, wp, lp);
+        return 0;
+    case WM_DROPFILES:
+        on_drop(*app, reinterpret_cast<HDROP>(wp));
+        return 0;
+
+    case WM_DESTROY:
+        app->perf.write();
+        app->ready = false;
+        app->tabs.clear(); // ends every child
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}

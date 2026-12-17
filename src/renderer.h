@@ -155,6 +155,7 @@ private:
     bool   ensure_target();
     UINT16 glyph_for(int face, uint32_t codepoint);
     void   fill(float x, float y, float w, float h, uint32_t rgb);
+    static D2D1_COLOR_F color(uint32_t rgb) { return D2D1::ColorF(rgb, 1.0f); } // 0xRRGGBB, opaque
     // Draws U+2500..U+259F as pixel-aligned rectangles instead of font glyphs, so
     // frames join exactly and block elements tile without seams. Returns false
     // for the few shapes left to the font (arcs, diagonals).

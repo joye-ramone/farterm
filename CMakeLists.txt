@@ -30,11 +30,18 @@ target_compile_options(vterm PRIVATE /W0 /utf-8)
 # --- farterm ---
 add_executable(farterm WIN32
     src/main.cpp
+    src/window.cpp
+    src/tabs.cpp
+    src/input.cpp
+    src/entry.cpp
+    src/overlay.cpp
     src/config.cpp
     src/conpty.cpp
     src/image.cpp
     src/terminal.cpp
     src/renderer.cpp
+    src/bar.cpp
+    src/boxdraw.cpp
 )
 target_compile_definitions(farterm PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _HAS_EXCEPTIONS=0

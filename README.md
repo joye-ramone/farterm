@@ -37,6 +37,8 @@ Windows. Windows 10 before 1809 has no ConPTY and cannot run it.
 
 ## What it does
 
+- **Your font.** The font family and size are set in `farterm.ini`, and only
+  there: there is no settings window. See [Settings](#settings).
 - Tabs, each with its own program: open, close, drag to reorder, rename;
   arrows and the wheel reach tabs that do not fit.
 - Tab profiles in an ini file: which programs exist, which open at start, which
@@ -83,10 +85,27 @@ Everything after the program name is the child's command line, as it is.
 
 ### Settings
 
-Copy `farterm.example.ini` to `farterm.ini` next to `farterm.exe`, or point the
-`FARTERM_CONFIG` environment variable at a file. Every key is optional. The
-example file lists them all with their defaults: font, window size in cells,
-history length, tab profiles, cursor blink, copy on select, the 16 colours.
+All settings are in one ini file; farterm has no settings window. Copy
+`farterm.example.ini` to `farterm.ini` next to `farterm.exe`, or point the
+`FARTERM_CONFIG` environment variable at a file. The file is read once, at
+start. Every key is optional.
+
+**The font** is the setting that matters most, since the whole window is drawn
+with it, the bar included:
+
+```ini
+[font]
+family = Cascadia Mono
+size = 12
+```
+
+- `family` is a monospace font installed on the machine. If it is missing or
+  the line is left out, farterm takes the first of Cascadia Mono, Consolas,
+  Courier New that it finds.
+- `size` is in points, 6 to 72. Bold and italic come from the same family.
+- `Ctrl`+wheel changes the size for the running window only; it is not saved.
+
+Tab profiles, and which of them open at start:
 
 ```ini
 [profiles]
@@ -98,6 +117,9 @@ pwsh = pwsh.exe -NoLogo
 open = far, cmd
 new  = cmd
 ```
+
+The example file lists every key with its default: window size in cells,
+history length, cursor blink, copy on select, the 16 colours.
 
 ### Keys
 
@@ -182,18 +204,29 @@ make farterm call on a server of the sender's choosing.
 ## How it works
 
 ```
- keys, mouse ──► main.cpp ──► ConPty ──► console host ──► far.exe / cmd.exe
+ keys, mouse ──► window   ──► ConPty ──► console host ──► far.exe / cmd.exe
                     ▲            │
                     │            ▼  (VT stream, reader thread)
                  Renderer ◄── Terminal (libvterm + history)
 ```
 
+"window" in the picture is the window code in `main.cpp`, `window.cpp`,
+`tabs.cpp`, `input.cpp`, `entry.cpp` and `overlay.cpp`.
+
 | File | What is in it |
 | --- | --- |
-| `src/main.cpp` | The window: message loop, tabs, keyboard and mouse, selection and clipboard, search, the picture overlay's bookkeeping, the frame without a caption. |
+| `src/main.cpp` | Start-up: settings, the window, the first tabs, the message loop. |
+| `src/app.h` | What the parts of the window share: the state of the application and of a tab. |
+| `src/window.cpp` | The window procedure, what is invalidated and painted, the grid's size, the frame without a caption. |
+| `src/tabs.cpp` | Opening, closing, switching and moving tabs; the taskbar icon and progress. |
+| `src/input.cpp` | Keyboard (Win32 Input Mode, farterm's shortcuts), mouse, selection and clipboard. |
+| `src/entry.cpp` | Typing into the bar: a tab's name, the search text. |
+| `src/overlay.cpp` | The picture over the cells: when it shows and where it is cut away. |
 | `src/conpty.*` | One child process on a pseudoconsole. A reader thread queues output for the UI thread; a writer thread sends input, so the UI thread never waits on a pipe. |
 | `src/terminal.*` | Screen state (libvterm), farterm's own compact history, re-wrap on resize, search, the `OSC` extensions. |
-| `src/renderer.*` | Direct2D drawing: the cell grid, box characters as vectors, the bar, the scrollbar, the picture. |
+| `src/renderer.*` | Direct2D drawing: fonts, the cell grid, the scrollbar, the picture. |
+| `src/bar.cpp` | The title bar: where its parts are and how they are drawn. |
+| `src/boxdraw.cpp` | Box and block characters as rectangles. |
 | `src/image.*` | Path checks and WIC decoding on the thread pool. |
 | `src/config.*` | The ini file. |
 | `plugin/` | The Far Quick View plugin. |
