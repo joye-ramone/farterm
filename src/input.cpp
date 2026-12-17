@@ -549,6 +549,21 @@ void on_mouse_wheel(App& app, WPARAM wp, LPARAM lp) {
 
     // Over the scrollbar the wheel is history's even when the application has the mouse.
     Session& s = cur(app);
+    // A full-screen program that does not take the mouse - a pager, an editor
+    // without mouse support - has no history to scroll here: the wheel is its
+    // arrow keys, as in other terminals.
+    if (s.term.alt_screen() && !s.term.mouse_reporting()) {
+        const UINT  vk = notches > 0 ? VK_UP : VK_DOWN;
+        const UINT  scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+        const DWORD state = control_key_state() | ENHANCED_KEY;
+        std::string keys;
+        for (int i = 0; i < std::abs(notches) * kWheelLines; ++i) {
+            append_key(keys, vk, scan, L'\0', true, state, 1);
+            append_key(keys, vk, scan, L'\0', false, state, 1);
+        }
+        s.pty.write(keys.data(), keys.size());
+        return;
+    }
     if (!s.term.mouse_reporting() || (app.renderer.in_scrollbar(pt.x, pt.y) && shown_history(s) > 0)) {
         s.term.scroll_lines(notches * kWheelLines); // wheel up = back in history
         redraw_if_dirty(app);

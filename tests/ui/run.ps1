@@ -1,0 +1,259 @@
+# Tests of the whole program: each one starts farterm.exe with a configuration
+# of its own, types into the window through drive.ps1 and checks what comes
+# back - the text a selection copies, or two photographs of the window.
+#
+#   powershell -ExecutionPolicy Bypass -File tests\ui\run.ps1                 every test
+#   powershell -ExecutionPolicy Bypass -File tests\ui\run.ps1 -Only rewrap    the tests whose name contains "rewrap"
+#   powershell -ExecutionPolicy Bypass -File tests\ui\run.ps1 -List           their names
+#   powershell -ExecutionPolicy Bypass -File tests\ui\run.ps1 -Far "C:\Program Files\Far Manager\Far.exe"
+#
+# The tests with Far need a Far.exe (-Far, or the FARTERM_TEST_FAR variable)
+# and the plugin built in out\FarTermQView; without them they are skipped.
+# Far runs with an empty profile of its own, made in the work folder.
+#
+# The test windows open behind the other windows and are never activated. The
+# tests use the clipboard: what was on it is saved first and put back after.
+# Sizes are in pixels and were chosen for the default font at 100% scaling.
+param(
+    [string]$Exe,
+    [string]$Far = $env:FARTERM_TEST_FAR,
+    [string[]]$Only,
+    [string]$WorkDir,
+    [switch]$List
+)
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path "$PSScriptRoot\..\..").Path
+if (-not $Exe) { $Exe = "$repo\out\farterm.exe" }
+if (-not $WorkDir) { $WorkDir = "$repo\build\ui-tests" }
+$utf8 = New-Object Text.UTF8Encoding $false
+$esc = [char]27
+
+function Write-File([string]$Name, [string]$Text) { [IO.File]::WriteAllText("$WorkDir\$Name", $Text, $utf8) }
+
+# A configuration file: the profiles (name = command line) and the tabs opened at start.
+function New-Ini([string]$Name, [string[]]$Profiles, [string]$Open) {
+    $first = ($Profiles[0] -split '=')[0].Trim()
+    Write-File $Name ("[cursor]`r`nblink = no`r`n[profiles]`r`n" + ($Profiles -join "`r`n") + "`r`n[tabs]`r`nopen = $Open`r`nnew = $first`r`n")
+    "$WorkDir\$Name"
+}
+
+# Runs one window. Returns the driver's output lines.
+function Invoke-Drive([string]$Name, [string]$Ini, [string]$Type, [int]$StartWaitMs = 2000, [switch]$Clip) {
+    Write-File "${Name}_set1.txt" 'MARKER-nothing-was-copied'
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PSScriptRoot\drive.ps1", '-Exe', $Exe, '-WorkDir', $WorkDir,
+           '-Type', $Type, '-Out', "$WorkDir\$Name.png", '-StartWaitMs', $StartWaitMs)
+    if ($Clip) { $a = @('-STA') + $a + @('-UseClipboard') }
+    $env:FARTERM_CONFIG = $Ini
+    try { & powershell @a 2>&1 | ForEach-Object { "$_" } } finally { $env:FARTERM_CONFIG = $null }
+}
+
+# The lines of "clip<n>: [...]" in the driver's output.
+function Get-Clip($Output, [int]$N) {
+    foreach ($line in $Output) { if ($line -match "^clip${N}: \[(.*)\]$") { return , ($Matches[1] -split '<CRLF>') } }
+    return , @('MARKER-no-clip-line')
+}
+
+# Checks copied text made of the numbered lines of nl.txt: every one of them
+# must be whole and they must follow one another. The first and the last line
+# of a selection may be cut by the window's edge.
+function Test-WholeLines([string[]]$Lines, [int]$AtLeast) {
+    $whole = '^L(\d\d) (\d\dabcdefgh){13} END(\d\d)$'
+    $numbers = @()
+    for ($i = 0; $i -lt $Lines.Count; $i++) {
+        $line = $Lines[$i]
+        if ($line -match $whole -and $Matches[1] -eq $Matches[3]) { $numbers += [int]$Matches[1]; continue }
+        if ($line -notmatch 'abcdefgh|^L\d\d|END\d\d') { continue }   # a prompt, a command, an empty row
+        if ($i -eq 0 -or $i -eq $Lines.Count - 1) { continue }
+        return "line $($i + 1) of $($Lines.Count) is not whole: [$line]"
+    }
+    for ($i = 1; $i -lt $numbers.Count; $i++) { if ($numbers[$i] -ne $numbers[$i - 1] + 1) { return "L$($numbers[$i - 1]) is followed by L$($numbers[$i])" } }
+    if ($numbers.Count -lt $AtLeast) { return "$($numbers.Count) whole lines, expected at least $AtLeast (" + (($Lines | Select-Object -First 3) -join ' | ') + ')' }
+    return $null
+}
+
+function Test-Images([string]$A, [string]$B) {
+    $r = & "$PSScriptRoot\imgdiff.ps1" -A $A -B $B
+    if ($r -match 'identical') { return $null }
+    return "$r ($A / $B)"
+}
+
+# A new Far profile with the plugin in it, a folder of pictures, and the command line that starts Far there.
+function New-FarSetup {
+    if (-not $Far) { return $null }
+    if (-not (Test-Path $Far)) { throw "Far not found: $Far" }
+    $plugin = "$repo\out\FarTermQView"
+    if (-not (Test-Path "$plugin\FarTermQView.dll")) { return $null }
+    $prof = "$WorkDir\far-profile"
+    $command = "`"$Far`" -s `"$prof`" `"$prof`" `"$WorkDir\pictures`" `"$WorkDir\other`""
+    $fresh = -not (Test-Path "$prof\generalconfig.db")
+    New-Item -ItemType Directory -Force "$prof\Plugins", "$WorkDir\pictures", "$WorkDir\other" | Out-Null
+    Copy-Item $plugin "$prof\Plugins" -Recurse -Force
+    # The picture is orange, a colour no console text has, with a white disc.
+    Add-Type -AssemblyName System.Drawing
+    $bmp = New-Object Drawing.Bitmap 640, 400
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    $g.Clear([Drawing.Color]::FromArgb(255, 128, 0)); $g.FillEllipse([Drawing.Brushes]::White, 220, 100, 200, 200)
+    $g.Dispose(); $bmp.Save("$WorkDir\pictures\a_picture.png", [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    if ($fresh) {
+        # Far's first start with a new profile is slow and loses the keys typed meanwhile: get it over with.
+        $ini = New-Ini 'far.ini' @("far = $command") 'far'
+        Invoke-Drive 'farfirst' $ini '{CLIENT:1089:595}{SLEEP:4000}{F10}{SLEEP:600}{ENTER}{SLEEP:1500}' -StartWaitMs 3500 | Out-Null
+    }
+    $command
+}
+
+# How many of a photograph's pixels (every third one each way is looked at) are the test picture's orange.
+function Get-OrangeCount([string]$Path) {
+    Add-Type -AssemblyName System.Drawing
+    $bmp = New-Object Drawing.Bitmap $Path
+    $n = 0
+    for ($y = 0; $y -lt $bmp.Height; $y += 3) { for ($x = 0; $x -lt $bmp.Width; $x += 3) {
+        $c = $bmp.GetPixel($x, $y); if ($c.R -gt 235 -and $c.G -gt 108 -and $c.G -lt 148 -and $c.B -lt 25) { $n++ } } }
+    $bmp.Dispose(); $n
+}
+
+# --- the tests: each returns nothing if it passed, a text saying what is wrong, or "SKIP: why" ---------------------
+
+$select = '{CLIPSET:1}{DRAG:4:34:1075:585}{CTRLSHIFT:67}{CLIPOUT:'   # select the window's text and copy it
+
+$tests = [ordered]@{}
+
+$tests['copy whole lines'] = {
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
+    $r = Invoke-Drive 'copy' $ini ('{CLIENT:1089:595}{SLEEP:500}type nl.txt{ENTER}{SLEEP:800}{WHEELUP:3:300:300}{SLEEP:300}' + $select + '1}') -Clip
+    $script:last = $r
+    Test-WholeLines (Get-Clip $r 1) 8
+}
+
+$tests['rewrap history wider and narrower'] = {
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
+    $t = '{CLIENT:1089:595}{SLEEP:500}type nl.txt{ENTER}{SLEEP:800}echo x&echo y{ENTER}{SLEEP:500}' +
+         '{CLIENT:1449:595}{SLEEP:900}{WHEELUP:4:300:300}{SLEEP:300}{CLIPSET:1}{DRAG:4:34:1435:585}{CTRLSHIFT:67}{CLIPOUT:1}{WHEELDN:20:300:300}' +
+         '{CLIENT:729:595}{SLEEP:900}{WHEELUP:16:300:300}{SLEEP:300}{CLIPSET:1}{DRAG:4:34:715:585}{CTRLSHIFT:67}{CLIPOUT:2}'
+    $r = Invoke-Drive 'rewrap' $ini $t -Clip
+    $script:last = $r
+    $bad = Test-WholeLines (Get-Clip $r 1) 12
+    if ($bad) { return "wider: $bad" }
+    $bad = Test-WholeLines (Get-Clip $r 2) 4
+    if ($bad) { return "narrower: $bad" }
+}
+
+$tests['search scrolls to the match'] = {
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
+    $r = Invoke-Drive 'search' $ini ('{CLIENT:1089:595}{SLEEP:500}type nl.txt{ENTER}{SLEEP:800}{CTRLSHIFT:70}{SLEEP:200}END07{SLEEP:500}{SHOT:1}{ESC}{SLEEP:200}' + $select + '1}') -Clip
+    $script:last = $r
+    $text = (Get-Clip $r 1) -join "`n"
+    if ($text -notmatch 'END07') { return "the window does not show END07 after the search (see $WorkDir\search_s1.png)" }
+}
+
+$tests['full-screen program hides history'] = {
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
+    $t = '{CLIENT:1089:595}{SLEEP:500}type nl.txt{ENTER}{SLEEP:800}{WHEELUP:4:300:300}{SLEEP:200}.\alt.cmd{ENTER}{SLEEP:900}' + $select + '1}' +
+         '{ENTER}{SLEEP:700}{WHEELUP:5:300:300}{SLEEP:300}' + $select + '2}'
+    $r = Invoke-Drive 'alt' $ini $t -Clip
+    $script:last = $r
+    $in = (Get-Clip $r 1) -join "`n"
+    if ($in -notmatch 'ALTSCREEN-TEXT') { return "the full-screen text is not in the window: [$($in.Substring(0, [Math]::Min(80, $in.Length)))]" }
+    if ($in -match 'abcdefgh') { return 'history shows through the full-screen program' }
+    $after = (Get-Clip $r 2) -join "`n"
+    if ($after -notmatch 'abcdefgh') { return 'history cannot be scrolled after the program has left' }
+}
+
+$tests['wheel is arrow keys for a full-screen program'] = {
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
+    $t = '{CLIENT:1089:595}{SLEEP:500}powershell -NoProfile -ExecutionPolicy Bypass -File keys.ps1{ENTER}{SLEEP:2500}{WHEELUP:1:300:300}{SLEEP:300}{WHEELDN:2:300:300}{SLEEP:500}' + $select + '1}{ENTER}{SLEEP:500}'
+    $r = Invoke-Drive 'wheelkeys' $ini $t -Clip
+    $script:last = $r
+    $text = (Get-Clip $r 1) -join ' '
+    if ($text -notmatch 'KEYS:( UpArrow){3}( DownArrow){6}\s*$') { return "expected three Up and six Down keys, the program got: [$text]" }
+}
+
+$tests['reported folder: no network path, any host'] = {
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
+    $newtab = '{ENTER}{SLEEP:500}{CTRLSHIFT:84}{SLEEP:1500}cd{ENTER}{SLEEP:600}' + $select + '1}'
+    $r = Invoke-Drive 'unc' $ini ('{CLIENT:1089:595}{SLEEP:500}.\unc.cmd' + $newtab) -Clip
+    $script:last = $r
+    $text = (Get-Clip $r 1) -join "`n"
+    if ($text -match 'localhost|UNC') { return "the new tab went to the network folder: [$text]" }
+    if ($text -notmatch '(?m)^[A-Za-z]:\\') { return "the new tab shows no folder: [$text]" }
+    $r = Invoke-Drive 'uri' $ini ('{CLIENT:1089:595}{SLEEP:500}.\uri.cmd' + $newtab) -Clip
+    $script:last = $r
+    $text = (Get-Clip $r 1) -join "`n"
+    if ($text -notmatch '(?m)^C:\\Windows\\Fonts$') { return "the new tab is not in C:\Windows\Fonts: [$text]" }
+}
+
+$tests['three tabs: rename, switch, search'] = {
+    $ini = New-Ini 'three.ini' @('c = cmd.exe /k prompt $G') 'c, c, c'
+    $t = '{CLIENT:1089:595}{SLEEP:800}{CTRLSHIFT:82}{SLEEP:200}work{ENTER}{SLEEP:300}{CTRLSHIFT:34}{SLEEP:300}type nl.txt{ENTER}{SLEEP:600}' +
+         '{CTRLSHIFT:33}{SLEEP:300}echo first-tab{ENTER}{SLEEP:400}' + $select + '1}{CTRLSHIFT:34}{SLEEP:300}' + $select + '2}'
+    $r = Invoke-Drive 'tabs' $ini $t -Clip
+    $script:last = $r
+    $one = (Get-Clip $r 1) -join "`n"
+    if ($one -notmatch 'first-tab' -or $one -match 'abcdefgh') { return "the first tab does not hold its own text: [$one]" }
+    $bad = Test-WholeLines (Get-Clip $r 2) 8
+    if ($bad) { return "second tab: $bad" }
+}
+
+$tests['closing the last tab ends the program'] = {
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
+    $r = Invoke-Drive 'exit' $ini '{CLIENT:1089:595}{SLEEP:500}exit{ENTER}{SLEEP:1200}'
+    $script:last = $r
+    if (-not ($r -match 'process exited')) { return 'farterm is still running: ' + ($r -join ' | ') }
+}
+
+$tests['far: picture under a dialog repaints the same'] = {
+    $farCmd = New-FarSetup
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\FarTermQView' }
+    $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
+    $t = '{CLIENT:1089:595}{SLEEP:1500}{DOWN}{CTRL:81}{SLEEP:2000}{SHOT:5}{F7}{SLEEP:900}{SHOT:1}{REPAINT}{SLEEP:300}{SHOT:2}{ESC}{SLEEP:600}' +
+         '{UP}{DOWN}{SLEEP:1500}{SHOT:3}{REPAINT}{SLEEP:300}{SHOT:4}{CTRL:81}{SLEEP:500}{F10}{SLEEP:500}{ENTER}{SLEEP:800}'
+    $r = Invoke-Drive 'farpic' $ini $t -StartWaitMs 3500
+    $script:last = $r
+    $bad = Test-Images "$WorkDir\farpic_s1.png" "$WorkDir\farpic_s2.png"
+    if ($bad) { return "dialog over the picture: $bad" }
+    $bad = Test-Images "$WorkDir\farpic_s3.png" "$WorkDir\farpic_s4.png"
+    if ($bad) { return "after moving: $bad" }
+    $orange = Get-OrangeCount "$WorkDir\farpic_s5.png"
+    if ($orange -lt 1000) { return "no picture in the Quick View panel ($orange orange pixels counted, see $WorkDir\farpic_s5.png)" }
+}
+
+$tests['far: started from cmd, its screen stays out of history'] = {
+    $farCmd = New-FarSetup
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\FarTermQView' }
+    Write-File 'runfar.cmd' "@echo off`r`n$farCmd`r`n"
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
+    $t = '{CLIENT:1089:595}{SLEEP:500}type nl.txt{ENTER}{SLEEP:800}.\runfar.cmd{ENTER}{SLEEP:4000}{F10}{SLEEP:600}{ENTER}{SLEEP:2000}{WHEELUP:6:300:300}{SLEEP:300}' + $select + '1}'
+    $r = Invoke-Drive 'farcmd' $ini $t -Clip
+    $script:last = $r
+    Test-WholeLines (Get-Clip $r 1) 8
+}
+
+# --- run -------------------------------------------------------------------------------------------------------
+
+if ($List) { $tests.Keys; exit 0 }
+if ($Only) { $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }   # -File passes "a,b" as one word
+if (-not (Test-Path $Exe)) { throw "farterm.exe not found: $Exe (build it first)" }
+New-Item -ItemType Directory -Force $WorkDir | Out-Null
+
+# What the windows type at: sixty numbered lines that wrap, and small scripts that send sequences.
+$chunks = (1..13 | ForEach-Object { '{0:d2}abcdefgh' -f $_ }) -join ''
+Write-File 'nl.txt' ((1..60 | ForEach-Object { 'L{0:d2} {1} END{0:d2}' -f $_, $chunks }) -join "`r`n")
+Write-File 'alt.cmd' "@echo off`r`necho $esc[?1049h$esc[HALTSCREEN-TEXT`r`nset /p x=`r`necho $esc[?1049l`r`n"
+Write-File 'keys.ps1' ("`$e = [char]27; [Console]::Write(`"`$e[?1049h`$e[HKEYS:`")`r`n" +   # a full-screen program that names the keys it gets
+    "while (`$true) { `$k = [Console]::ReadKey(`$true); if (`$k.Key -eq 'Enter') { break }; [Console]::Write(' ' + `$k.Key) }`r`n[Console]::Write(`"`$e[?1049l`")`r`n")
+Write-File 'unc.cmd' "@echo $esc]9;9;\\localhost\c`$$esc\`r`n"
+Write-File 'uri.cmd' "@echo $esc]7;file://somehost/C:/Windows/Fonts$esc\`r`n"
+
+$failed = 0; $passed = 0; $skipped = 0
+foreach ($name in $tests.Keys) {
+    if ($Only -and -not ($Only | Where-Object { $name -like "*$_*" })) { continue }
+    $script:last = @()
+    $result = try { & $tests[$name] } catch { "error: $_" }
+    $keyboard = @($script:last | Where-Object { $_ -match 'TOOK THE KEYBOARD' })
+    if ($keyboard) { $result = ($keyboard -join '; ') + $(if ($result) { "; $result" }) }
+    if (-not $result) { $passed++; "ok      $name" }
+    elseif ("$result" -like 'SKIP:*') { $skipped++; "skipped $name  ($("$result".Substring(6)))" }
+    else { $failed++; "FAILED  $name`n          $result" }
+}
+"`n$passed passed, $failed failed, $skipped skipped. Screenshots and test files: $WorkDir"
+exit $(if ($failed) { 1 } else { 0 })

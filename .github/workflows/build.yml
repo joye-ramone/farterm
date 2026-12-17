@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the version comes from the newest v* tag
 
       - name: Fetch the Far plugin header
         uses: actions/checkout@v4
@@ -51,6 +53,10 @@ jobs:
         shell: cmd
         run: cmake --build build
 
+      - name: Run the tests
+        shell: cmd
+        run: ctest --test-dir build --output-on-failure
+
       - name: Package zip
         shell: pwsh
         run: |
@@ -60,6 +66,7 @@ jobs:
           Copy-Item out/FarTermQView $dir -Recurse
           Copy-Item far-patch $dir -Recurse
           Compress-Archive -Path "$dir/*" -DestinationPath farterm-windows-x64.zip -Force
+          'version: ' + (Get-Item out/farterm.exe).VersionInfo.FileVersion
           Get-ChildItem $dir -Recurse -File | ForEach-Object { '{0,9:N0}  {1}' -f $_.Length, $_.FullName.Substring((Resolve-Path $dir).Path.Length + 1) }
 
       - name: Upload Windows x64 artifact

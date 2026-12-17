@@ -59,12 +59,16 @@ static void load_icons(Session& s, const std::wstring& command) {
     if (!path.empty()) ExtractIconExW(path.c_str(), 0, &s.icon_big, &s.icon_small, 1);
 }
 
-// The taskbar and Alt+Tab show the icon of the program in the active tab.
+// The taskbar and Alt+Tab show the icon of the program in the active tab, or
+// farterm's own if that program has none.
 void update_icon(App& app) {
+    const auto own = [](int cx, int cy) {
+        return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_FARTERM), IMAGE_ICON,
+                                             GetSystemMetrics(cx), GetSystemMetrics(cy), LR_SHARED));
+    };
     const Session& s = cur(app);
-    const HICON    fallback = LoadIconW(nullptr, IDI_APPLICATION);
-    const HICON    big = s.icon_big ? s.icon_big : fallback;
-    const HICON    little = s.icon_small ? s.icon_small : big;
+    const HICON    big = s.icon_big ? s.icon_big : own(SM_CXICON, SM_CYICON);
+    const HICON    little = s.icon_small ? s.icon_small : s.icon_big ? s.icon_big : own(SM_CXSMICON, SM_CYSMICON);
     SendMessageW(app.hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
     SendMessageW(app.hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(little));
 }

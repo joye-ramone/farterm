@@ -88,7 +88,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_FARTERM));
     wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)); // shown until the first frame
     wc.lpszClassName = L"FarTermWindow";
     if (!RegisterClassExW(&wc)) return 1;

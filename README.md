@@ -74,6 +74,25 @@ The Far plugin is built as well if the Far plugin SDK header `plugin.hpp` is
 found. Point the `FARSDK` environment variable at the folder that holds it; the
 result is `out\FarTermQView\FarTermQView.dll`.
 
+The version in `farterm.exe`'s Properties comes from git: the newest `v` tag,
+plus the number of commits since it (`0.1.0-3-g1a2b3c4`). Nothing is edited for
+a release.
+
+### Tests
+
+There are two kinds, both described in [tests/README.md](tests/README.md):
+
+- `farterm_tests.exe`, in the build folder, checks the terminal state - cells,
+  history and its re-wrap, search, the reports and picture requests - without a
+  window. It is built with farterm and the GitHub build runs it.
+- `tests\ui\run.ps1` starts real windows, types into them and checks what a
+  selection copies or what the window looks like. It runs on a desktop only.
+
+```bat
+build\farterm_tests.exe
+powershell -ExecutionPolicy Bypass -File tests\ui\run.ps1
+```
+
 ### Builds and releases on GitHub
 
 Every push to `main` is built by the workflow in `.github/workflows/build.yml`;
@@ -166,6 +185,9 @@ it.
   its cross to close it. Right-click the "+" for a menu of the profiles. The
   bare part of the bar moves the window; a double-click there maximizes it.
 - The strip at the right edge is the scrollbar.
+- The wheel scrolls the history. A program that asked for the mouse gets the
+  wheel itself (Far, vim); a full-screen program that did not (`less`, `man`)
+  gets it as arrow keys.
 
 ## Far Manager
 
@@ -246,6 +268,8 @@ make farterm call on a server of the sender's choosing.
 | `src/boxdraw.cpp` | Box and block characters as rectangles. |
 | `src/image.*` | Path checks and WIC decoding on the thread pool. |
 | `src/config.*` | The ini file. |
+| `src/farterm.rc`, `src/farterm.ico` | The icon and the version information. `tools/make-icon.ps1` draws the icon. |
+| `tests/` | The tests: `unit/` without a window, `ui/` with real windows. |
 | `plugin/` | The Far Quick View plugin. |
 | `far-patch/` | The optional patch to Far. |
 | `third_party/libvterm` | libvterm 0.3.3, unmodified (MIT licence). |
@@ -283,7 +307,7 @@ timing log described below:
 | Memory, one tab | about 50 MB |
 | Each further tab | about 1.5 MB, plus a console host process of about 10 MB |
 | 10,000 lines of history, 84 characters each | about 11 MB |
-| `farterm.exe` | about 400 KB |
+| `farterm.exe` | about 450 KB |
 
 Set the `FARTERM_PERF` environment variable to a file path and farterm writes a
 summary of draw and key-to-frame times there when the window closes.

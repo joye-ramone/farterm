@@ -3,7 +3,42 @@ cmake_minimum_required(VERSION 3.25)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
-project(farterm VERSION 0.1.0 LANGUAGES C CXX)
+project(farterm LANGUAGES C CXX RC)
+
+# --- Version: what farterm.exe's Properties show. It comes from git - the
+# newest v* tag, plus the number of commits since it - so a build of a tagged
+# commit is that version and nothing has to be edited for a release. Without
+# git (a source zip) it is the fallback below. -DFARTERM_VERSION=1.2.3 overrides.
+# It is worked out when CMake configures, not on every build.
+set(FARTERM_VERSION_FALLBACK "0.1.0")
+if(NOT FARTERM_VERSION)
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+        execute_process(
+            COMMAND ${GIT_EXECUTABLE} describe --tags --match "v[0-9]*" --dirty
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+            OUTPUT_VARIABLE FARTERM_VERSION
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+        )
+    endif()
+endif()
+if(NOT FARTERM_VERSION MATCHES "^v?[0-9]+\\.[0-9]+")
+    set(FARTERM_VERSION "${FARTERM_VERSION_FALLBACK}")
+endif()
+string(REGEX REPLACE "^v" "" FARTERM_VERSION_TEXT "${FARTERM_VERSION}")
+string(REGEX MATCH "^([0-9]+)\\.([0-9]+)(\\.([0-9]+))?(-([0-9]+)-g[0-9a-f]+)?" _version_parts "${FARTERM_VERSION_TEXT}")
+set(FARTERM_VERSION_MAJOR "${CMAKE_MATCH_1}")
+set(FARTERM_VERSION_MINOR "${CMAKE_MATCH_2}")
+set(FARTERM_VERSION_PATCH "${CMAKE_MATCH_4}")
+set(FARTERM_VERSION_BUILD "${CMAKE_MATCH_6}") # commits since the tag
+foreach(_part PATCH BUILD)
+    if(FARTERM_VERSION_${_part} STREQUAL "")
+        set(FARTERM_VERSION_${_part} 0)
+    endif()
+endforeach()
+message(STATUS "farterm version: ${FARTERM_VERSION_TEXT}")
+configure_file(src/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h @ONLY)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,7 +77,10 @@ add_executable(farterm WIN32
     src/renderer.cpp
     src/bar.cpp
     src/boxdraw.cpp
+    src/farterm.rc
 )
+# The resource compiler looks for version.h and farterm.ico along these.
+target_include_directories(farterm PRIVATE ${CMAKE_BINARY_DIR}/generated ${CMAKE_SOURCE_DIR}/src)
 target_compile_definitions(farterm PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _HAS_EXCEPTIONS=0
 )
@@ -53,6 +91,24 @@ target_link_libraries(farterm PRIVATE vterm d2d1 dwrite windowscodecs ole32 uuid
 set_target_properties(farterm PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/out"
 )
+
+# --- farterm_tests: the terminal state without a window or a child process.
+# Run with `ctest --test-dir <build-dir>`, or the exe by itself.
+option(FARTERM_BUILD_TESTS "Build the headless tests" ON)
+if(FARTERM_BUILD_TESTS)
+    enable_testing()
+    add_executable(farterm_tests
+        tests/unit/term_tests.cpp
+        src/terminal.cpp
+    )
+    target_include_directories(farterm_tests PRIVATE src)
+    target_compile_definitions(farterm_tests PRIVATE
+        UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _HAS_EXCEPTIONS=0
+    )
+    target_compile_options(farterm_tests PRIVATE /W4 /utf-8 /EHs-c- /GR-)
+    target_link_libraries(farterm_tests PRIVATE vterm)
+    add_test(NAME terminal COMMAND farterm_tests)
+endif()
 
 # --- FarTermQView: Far Manager plugin that asks farterm to show pictures in the
 # Quick View panel. Needs Far's plugin SDK header (plugin.hpp); skipped without it.

@@ -8,6 +8,7 @@
 #include "conpty.h"
 #include "image.h"
 #include "renderer.h"
+#include "resource.h"
 #include "terminal.h"
 
 #include <windows.h>

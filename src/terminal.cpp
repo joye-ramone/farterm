@@ -420,8 +420,9 @@ bool Terminal::find(const std::u32string& needle, int from_row, int from_col, bo
 
     // The first line looked at is the one the position is in, and only there
     // does the position limit what counts.
+    // A position outside the rows is no limit: the search starts at the far end.
     bool limited = from_row >= low && from_row < total;
-    int  first = std::clamp(from_row, low, total - 1);
+    int  first = limited ? from_row : (backward ? total - 1 : low);
     while (first > low && row_continues(first)) --first;
 
     std::vector<uint32_t> text;
