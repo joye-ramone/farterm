@@ -306,6 +306,21 @@ void Renderer::draw_bar(const BarState& bar, bool focused) {
             target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), bar_format_.Get(),
                                D2D1::RectF(x + pad, 0.0f, text_right, bar_h), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
+        // A long job the program reports: a line along the bottom of its tab.
+        if (bar.progress && static_cast<size_t>(i) < bar.progress->size()) {
+            const TabProgress p = (*bar.progress)[static_cast<size_t>(i)];
+            const float       line = 2.0f * stroke;
+            const float       full = tab_w - 1.0f;
+            const uint32_t    rgb = p.state == 2 ? 0xC42B1C : (p.state == 4 ? 0xC9A227 : 0x3FA34D);
+            if (p.state == 3) { // no percentage: dashes across the whole tab
+                for (float dx = 0.0f; dx < full; dx += 2.0f * pad)
+                    fill(x + dx, bar_h - line, std::min(pad, full - dx), line, rgb);
+            } else if (p.state != 0) {
+                fill(x, bar_h - line, full, line, 0x505050);
+                fill(x, bar_h - line, std::floor(full * static_cast<float>(p.percent) / 100.0f), line, rgb);
+            }
+        }
+
         const bool cross_hot = hot(BarPart::TabClose, i);
         if (cross_hot)
             fill(static_cast<float>(bx), static_cast<float>(by), static_cast<float>(size), static_cast<float>(size),
@@ -861,6 +876,20 @@ void Renderer::draw_overlay(const Terminal& term, const OverlayView& ov, POINT o
                                          D2D1_ANTIALIAS_MODE_ALIASED);
             target_->DrawBitmap(overlay_bitmap_.Get(), dest, 1.0f, mode);
             target_->PopAxisAlignedClip();
+
+            // Cells in a dialog's shadow: the picture stays, at half brightness.
+            for (int k = run_start; k < c; ++k) {
+                if (mask[k] != 2) continue;
+                const int from = k;
+                while (k + 1 < c && mask[k + 1] == 2) ++k;
+                const float x0 = std::max(dest.left, box_x + static_cast<float>(from * cell_w_));
+                const float x1 = std::min(dest.right, box_x + static_cast<float>((k + 1) * cell_w_));
+                const float y0 = std::max(dest.top, y);
+                const float y1 = std::min(dest.bottom, y + static_cast<float>(cell_h_));
+                if (x1 <= x0 || y1 <= y0) continue;
+                brush_->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.5f));
+                target_->FillRectangle(D2D1::RectF(x0, y0, x1, y1), brush_.Get());
+            }
         }
     }
 }

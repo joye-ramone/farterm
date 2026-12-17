@@ -16,7 +16,9 @@ public:
     ConPty(const ConPty&) = delete;
     ConPty& operator=(const ConPty&) = delete;
 
-    bool start(const wchar_t* cmdline, int cols, int rows, HWND hwnd, UINT data_msg, UINT exit_msg, LPARAM tag);
+    // `dir` is the folder the program starts in; null or empty means farterm's own.
+    bool start(const wchar_t* cmdline, const wchar_t* dir, int cols, int rows, HWND hwnd, UINT data_msg, UINT exit_msg,
+               LPARAM tag);
     void write(const char* data, size_t len);
     void resize(int cols, int rows);
     void take_output(std::string& out);

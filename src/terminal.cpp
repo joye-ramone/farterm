@@ -189,7 +189,7 @@ void Terminal::resize(int cols, int rows) {
 
     // libvterm forgets, and the host never knew, that the top row continues the
     // last history row. As long as that row stays the top row, it still does.
-    const bool top_continues = !alt_screen_ && (top_cont_ || vterm_state_get_lineinfo(state_, 0)->continuation);
+    const bool top_continues = !alt_screen_ && top_joins_history();
     // A full-screen program draws its screen again; pieces of the old one would
     // only litter the history.
     const bool pushed = !alt_screen_ && !mouse_reporting() && (cols < cols_ || rows < rows_) && push_overflow(cols, rows);
@@ -282,7 +282,7 @@ bool Terminal::push_overflow(int new_cols, int new_rows) {
     for (int r = 0; r < rows_; ++r) {
         HistoryLine& line = rows[static_cast<size_t>(r)];
         read_screen_row(r, scratch, line);
-        line.cont = r > 0 && vterm_state_get_lineinfo(state_, r)->continuation;
+        line.cont = screen_row_continues(r);
         if (!line.cells.empty()) last = std::max(last, r);
     }
     rows.resize(static_cast<size_t>(last) + 1);
@@ -294,7 +294,7 @@ bool Terminal::push_overflow(int new_cols, int new_rows) {
         if (static_cast<int>(cells.size()) == cols_ - 1 && !next.cells.empty() && cell_width(next.cells[0]) == 2) continue;
         cells.resize(static_cast<size_t>(cols_), HistoryCell{U' ', default_fg_, default_bg_ | (1u << 24)});
     }
-    const bool joins_history = top_cont_ || vterm_state_get_lineinfo(state_, 0)->continuation;
+    const bool joins_history = top_joins_history();
 
     std::vector<HistoryLine> cut;
     if (new_cols != cols_) {
@@ -330,11 +330,45 @@ void Terminal::rewrap_history(int cols, size_t& anchor) {
     }
 }
 
+// The host writes a block of full rows (a screen Far puts back when it exits, a
+// panel) as one run of characters that wraps at the right edge, so every one of
+// those rows arrives marked as continuing the row above. Text that really
+// wrapped fills its row to the edge; a row that ends in blanks did not wrap,
+// whatever the mark says. (Text that wrapped exactly at two spaces is taken
+// for two lines: rare, and harmless.)
+bool Terminal::row_ends_blank(int row) const {
+    VTermScreenCell cell;
+    for (int col = std::max(0, cols_ - 2); col < cols_; ++col) {
+        vterm_screen_get_cell(screen_, VTermPos{row, col}, &cell);
+        if (cell.chars[0] != 0 && cell.chars[0] != U' ') return false;
+    }
+    return true;
+}
+
+// The same question about the newest history row, when it was `cols` wide.
+// Rows cut by farterm itself hold exactly their cells and are not in doubt.
+bool Terminal::history_ends_blank(int cols) const {
+    if (scrollback_.empty() || last_exact_) return false;
+    const std::vector<HistoryCell>& cells = scrollback_.back().cells; // trailing blanks are not stored
+    const int                       n = static_cast<int>(cells.size());
+    for (int i = std::max(0, cols - 2); i < cols && i < n; ++i)
+        if (cells[static_cast<size_t>(i)].ch != 0 && cells[static_cast<size_t>(i)].ch != U' ') return false;
+    return true;
+}
+
+bool Terminal::screen_row_continues(int row) const {
+    return row > 0 && vterm_state_get_lineinfo(state_, row)->continuation && !row_ends_blank(row - 1);
+}
+
+bool Terminal::top_joins_history() const {
+    return top_cont_ || (vterm_state_get_lineinfo(state_, 0)->continuation && !history_ends_blank(cols_));
+}
+
 bool Terminal::row_continues(int total_row) const {
     const int history = history_size();
     if (total_row < history) return scrollback_[static_cast<size_t>(total_row)].cont;
-    if (total_row == history && top_cont_) return true;
-    return vterm_state_get_lineinfo(state_, total_row - history)->continuation != 0;
+    if (total_row == history) return top_joins_history();
+    return screen_row_continues(total_row - history);
 }
 
 bool Terminal::wraps_to_next(int view_row) const {
@@ -546,11 +580,32 @@ bool Terminal::take_image_command(ImageCommand& out) {
     return true;
 }
 
-// --- OSC 9999: image overlay ---
+bool Terminal::take_report_changed() {
+    const bool changed = report_changed_;
+    report_changed_ = false;
+    return changed;
+}
+
+// --- OSC 9999: image overlay; OSC 9 and OSC 7: progress and current folder ---
 
 namespace {
 
 constexpr int    kImageOsc = 9999;
+constexpr int    kStatusOsc = 9; // ConEmu's: "4;state;percent" is progress, "9;path" the current folder
+constexpr int    kDirOsc = 7;    // "file://host/path"
+constexpr size_t kMaxDirChars = 1024;
+
+// A folder name as a program reported it. Rejects bad UTF-8, control characters and absurd lengths.
+bool to_dir(const std::string& utf8, std::wstring& out) {
+    if (utf8.empty()) return false;
+    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (n <= 0 || static_cast<size_t>(n) > kMaxDirChars) return false;
+    out.resize(static_cast<size_t>(n));
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()), out.data(), n);
+    for (const wchar_t ch : out)
+        if (ch < 0x20 || (ch >= 0x7F && ch <= 0x9F)) return false;
+    return true;
+}
 constexpr size_t kMaxImageOscBytes = 4096;
 constexpr int    kMaxImageCells = 2000; // per side; far beyond any real grid
 
@@ -572,7 +627,7 @@ bool read_field(const std::string& s, size_t& pos, int& out) {
 } // namespace
 
 int Terminal::on_osc(int command, VTermStringFragment frag, void* user) {
-    if (command != kImageOsc) return 0;
+    if (command != kImageOsc && command != kStatusOsc && command != kDirOsc) return 0;
     auto* self = static_cast<Terminal*>(user);
     if (frag.initial) {
         self->osc_buf_.clear();
@@ -583,10 +638,88 @@ int Terminal::on_osc(int command, VTermStringFragment frag, void* user) {
     else
         self->osc_buf_.append(frag.str, frag.len);
     if (frag.final) {
-        if (!self->osc_overflow_) self->parse_image_osc();
+        if (!self->osc_overflow_) {
+            if (command == kImageOsc)
+                self->parse_image_osc();
+            else if (command == kStatusOsc)
+                self->parse_status_osc();
+            else
+                self->parse_dir_osc();
+        }
         self->osc_buf_.clear();
     }
     return 1;
+}
+
+// OSC 9: "4;state[;percent]" (0 none, 1 percent, 2 error, 3 busy without a
+// percentage, 4 paused) or "9;folder". Anything else under this number is ignored.
+void Terminal::parse_status_osc() {
+    const std::string& s = osc_buf_;
+    if (s.compare(0, 2, "9;") == 0) {
+        std::wstring dir;
+        if (to_dir(s.substr(2), dir) && dir != reported_dir_) {
+            reported_dir_ = std::move(dir);
+            report_changed_ = true;
+        }
+        return;
+    }
+    if (s.compare(0, 2, "4;") != 0) return;
+
+    int    fields[2] = {0, 0};
+    int    count = 0;
+    size_t pos = 2;
+    while (count < 2 && pos < s.size()) {
+        int    value = 0;
+        size_t digits = 0;
+        while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9' && digits < 3) {
+            value = value * 10 + (s[pos] - '0');
+            ++pos;
+            ++digits;
+        }
+        if (digits == 0 || (pos < s.size() && s[pos] != ';')) return;
+        fields[count++] = value;
+        ++pos; // the ';'
+    }
+    if (count == 0 || fields[0] > 4) return;
+
+    static constexpr ProgressState kStates[5] = {ProgressState::None, ProgressState::Normal, ProgressState::Error,
+                                                 ProgressState::Indeterminate, ProgressState::Paused};
+    const ProgressState state = kStates[fields[0]];
+    // Error and paused keep the percentage they had when none is given.
+    const int percent = count > 1 ? std::min(fields[1], 100) : (state == ProgressState::Normal ? 0 : progress_percent_);
+    if (state == progress_state_ && percent == progress_percent_) return;
+    progress_state_ = state;
+    progress_percent_ = state == ProgressState::None ? 0 : percent;
+    report_changed_ = true;
+}
+
+// OSC 7: "file://host/path". Far sends the path as it is; others send a proper
+// URI with forward slashes and %XX escapes. Both are accepted.
+void Terminal::parse_dir_osc() {
+    const std::string& s = osc_buf_;
+    if (s.compare(0, 7, "file://") != 0) return;
+    std::string path;
+    size_t      pos = 7;
+    if (pos < s.size() && s[pos] == '/')
+        ++pos; // no host: a local path follows
+    else
+        path = "\\\\"; // host/share
+    const auto hex = [](char ch) {
+        return ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+    };
+    for (; pos < s.size(); ++pos) {
+        if (s[pos] == '%' && pos + 2 < s.size() && hex(s[pos + 1]) >= 0 && hex(s[pos + 2]) >= 0) {
+            path += static_cast<char>(hex(s[pos + 1]) * 16 + hex(s[pos + 2]));
+            pos += 2;
+        } else {
+            path += s[pos] == '/' ? '\\' : s[pos];
+        }
+    }
+    std::wstring dir;
+    if (to_dir(path, dir) && dir != reported_dir_) {
+        reported_dir_ = std::move(dir);
+        report_changed_ = true;
+    }
 }
 
 void Terminal::parse_image_osc() {
@@ -681,7 +814,8 @@ int Terminal::on_sb_pushline(int cols, const VTermScreenCell* cells, bool contin
     if (self->sb_locked_) return 1;
 
     HistoryLine line;
-    line.cont = continuation || self->top_cont_; // rows leave from the top: this is the top row
+    // Rows leave from the top: this is the top row, and the row above it is the newest in history.
+    line.cont = self->top_cont_ || (continuation && !self->history_ends_blank(cols));
     self->top_cont_ = false;
     const int used = used_cells(cells, cols);
     line.cells.resize(static_cast<size_t>(used));

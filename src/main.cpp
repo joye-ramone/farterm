@@ -8,6 +8,10 @@
 //
 // The taskbar icon is the icon of the program the active tab was started with.
 //
+// What a program reports about itself is used (Far reports both): the progress
+// of a long job shows as a line in its tab and on the taskbar button, and a new
+// tab starts in the folder the active tab's program is in.
+//
 // Keys the terminal keeps for itself; every other key goes to the application:
 //   Ctrl+Shift+T / Ctrl+Shift+W        new tab / close tab
 //   Ctrl+Shift+PgDn / Ctrl+Shift+PgUp  next / previous tab
@@ -42,6 +46,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
+#include <shobjidl.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -82,6 +87,10 @@ struct CellSig {
 // that still hold exactly that. A dialog drawn over the panel, Ctrl+O, a viewer
 // opened on top: the application just draws, and its cells show through. When
 // it restores the old cells, the image is back. No cooperation needed.
+//
+// One change is not "something else": the shadow Far lays beside a dialog. It
+// keeps the character and darkens the colours by a fixed rule, so it can be
+// told apart from any other drawing; there the image stays, darkened too.
 //
 // "Settled" is a pause in output, because the inbox ConPTY delivers an unknown
 // OSC a frame ahead of the text that was written before it.
@@ -259,6 +268,8 @@ struct App {
     std::vector<uint8_t>      damage;     // scratch: rows the terminal reported as changed
     std::vector<uint8_t>      paint_rows; // scratch: rows the current WM_PAINT has to draw
     std::vector<std::wstring> titles;     // scratch: tab bar labels
+    std::vector<TabProgress>  progress;   // scratch: tab bar progress lines
+    Microsoft::WRL::ComPtr<ITaskbarList3> taskbar; // made when the first progress report arrives
 
     uint64_t next_image_id = 0;
     uint64_t next_decode_id = 0;
@@ -563,7 +574,7 @@ void restart_blink(App& app) {
 
 void layout(App& app);
 void new_tab(App& app);
-void open_tab(App& app, const std::wstring& command, const std::wstring& name);
+void open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir = std::wstring());
 void close_tab(App& app, int index);
 void switch_tab(App& app, int index);
 void update_title(App& app);
@@ -1163,6 +1174,38 @@ CellSig cell_sig(const Terminal& term, int row, int col) {
     return CellSig{ch, cell.fg, cell.bg};
 }
 
+// What Far's shadow makes of one of the 16 console colours (far/scrbuf.cpp,
+// apply_nt_index_shadow): a bright colour loses its brightness, light gray
+// becomes dark gray, any other colour becomes black. The rule reads the same in
+// ANSI order as in the console's own.
+bool palette_shadow(uint32_t rgb, const uint32_t* palette, uint32_t& shadow) {
+    for (int i = 0; i < 16; ++i)
+        if ((palette[i] & 0xFFFFFF) == rgb) {
+            shadow = palette[i >= 8 ? i - 8 : (i == 7 ? 8 : 0)] & 0xFFFFFF;
+            return true;
+        }
+    return false;
+}
+
+// With true colour Far mixes every colour half and half with black instead.
+bool is_half_of(uint32_t was, uint32_t now) {
+    for (int shift = 0; shift < 24; shift += 8) {
+        const int a = static_cast<int>((was >> shift) & 0xFF);
+        const int b = static_cast<int>((now >> shift) & 0xFF);
+        if (b < a / 2 - 2 || b > a / 2 + 2) return false;
+    }
+    return true;
+}
+
+// True if `now` is `was` under a dialog's shadow: same character, both colours darkened by Far's rule.
+bool is_shadowed(const CellSig& was, const CellSig& now, const uint32_t* palette) {
+    if (was.ch != now.ch || was == now) return false;
+    uint32_t fg = 0, bg = 0;
+    if (palette_shadow(was.fg, palette, fg) && palette_shadow(was.bg, palette, bg) && now.fg == fg && now.bg == bg)
+        return true;
+    return is_half_of(was.fg, now.fg) && is_half_of(was.bg, now.bg);
+}
+
 // Pins the image once the screen has settled. Returns true while still waiting.
 bool settle_overlay(Session& s) {
     Overlay& ov = s.overlay;
@@ -1205,7 +1248,7 @@ void on_image_decoded(App& app, std::unique_ptr<DecodedImage> result) {
 }
 
 // Fills in what the renderer needs, or returns false if no image is visible.
-bool overlay_view(Session& s, OverlayView& view) {
+bool overlay_view(Session& s, OverlayView& view, const uint32_t* palette) {
     Overlay& ov = s.overlay;
     if (!ov.active || !ov.image || s.term.scroll_offset() != 0) return false;
 
@@ -1214,7 +1257,8 @@ bool overlay_view(Session& s, OverlayView& view) {
         for (int r = 0; r < ov.rows; ++r)
             for (int c = 0; c < ov.cols; ++c) {
                 const size_t i = static_cast<size_t>(r) * static_cast<size_t>(ov.cols) + static_cast<size_t>(c);
-                ov.mask[i] = cell_sig(s.term, ov.row + r, ov.col + c) == ov.under[i];
+                const CellSig now = cell_sig(s.term, ov.row + r, ov.col + c);
+                ov.mask[i] = now == ov.under[i] ? 1 : (is_shadowed(ov.under[i], now, palette) ? 2 : 0);
             }
     }
     view.col = ov.col;
@@ -1324,7 +1368,49 @@ void layout(App& app) {
     invalidate_all(app);
 }
 
-void open_tab(App& app, const std::wstring& command, const std::wstring& name) {
+// The folder a new tab starts in: the one the active tab's program says it is
+// in, if it says so and the folder is there; otherwise farterm's own.
+std::wstring new_tab_dir(App& app) {
+    if (app.tabs.empty()) return {};
+    const std::wstring& dir = cur(app).term.reported_dir();
+    if (dir.empty()) return {};
+    const DWORD attrs = GetFileAttributesW(dir.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) ? dir : std::wstring();
+}
+
+// Progress on the taskbar button: the active tab's, or failing that the first
+// tab that reports any, so a copy running in a background tab still shows.
+void update_progress(App& app) {
+    const Session* shown = nullptr;
+    if (!app.tabs.empty() && cur(app).term.progress_state() != ProgressState::None) shown = &cur(app);
+    for (size_t i = 0; !shown && i < app.tabs.size(); ++i)
+        if (app.tabs[i]->term.progress_state() != ProgressState::None) shown = app.tabs[i].get();
+    if (!shown && !app.taskbar) return; // nothing to show and nothing to take back
+
+    if (!app.taskbar) {
+        if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&app.taskbar))))
+            return;
+        if (FAILED(app.taskbar->HrInit())) {
+            app.taskbar.Reset();
+            return;
+        }
+    }
+    TBPFLAG flag = TBPF_NOPROGRESS;
+    if (shown) {
+        switch (shown->term.progress_state()) {
+        case ProgressState::Normal: flag = TBPF_NORMAL; break;
+        case ProgressState::Error: flag = TBPF_ERROR; break;
+        case ProgressState::Indeterminate: flag = TBPF_INDETERMINATE; break;
+        case ProgressState::Paused: flag = TBPF_PAUSED; break;
+        case ProgressState::None: break;
+        }
+    }
+    app.taskbar->SetProgressState(app.hwnd, flag);
+    if (flag == TBPF_NORMAL || flag == TBPF_ERROR || flag == TBPF_PAUSED)
+        app.taskbar->SetProgressValue(app.hwnd, static_cast<ULONGLONG>(shown->term.progress_percent()), 100);
+}
+
+void open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir) {
     int cols, rows;
     grid_size(app, cols, rows);
 
@@ -1332,7 +1418,7 @@ void open_tab(App& app, const std::wstring& command, const std::wstring& name) {
     s->id = app.next_session_id++;
     s->name = name;
     if (!s->term.init(cols, rows, app.cfg.term, pty_write, s.get()) ||
-        !s->pty.start(command.c_str(), cols, rows, app.hwnd, kMsgPtyData, kMsgChildExit,
+        !s->pty.start(command.c_str(), dir.c_str(), cols, rows, app.hwnd, kMsgPtyData, kMsgChildExit,
                       static_cast<LPARAM>(s->id))) {
         const std::wstring text = L"Could not start:\n\n" + command;
         MessageBoxW(app.hwnd, text.c_str(), L"farterm", MB_ICONERROR);
@@ -1353,10 +1439,11 @@ void open_tab(App& app, const std::wstring& command, const std::wstring& name) {
     layout(app);
     update_title(app);
     update_icon(app);
+    update_progress(app);
 }
 
 void new_tab(App& app) {
-    open_tab(app, app.new_command, app.new_name);
+    open_tab(app, app.new_command, app.new_name, new_tab_dir(app));
 }
 
 // Right-click on the "+": a menu of the configured profiles.
@@ -1373,7 +1460,7 @@ void show_profile_menu(App& app, int x, int y) {
     DestroyMenu(menu);
     if (!app.ready || chosen < 1 || static_cast<size_t>(chosen) > profiles.size()) return;
     const TabProfile& profile = profiles[static_cast<size_t>(chosen) - 1];
-    open_tab(app, profile.command, profile.name);
+    open_tab(app, profile.command, profile.name, new_tab_dir(app));
 }
 
 void switch_tab(App& app, int index) {
@@ -1389,6 +1476,7 @@ void switch_tab(App& app, int index) {
     app.blink_on = true;
     update_title(app);
     update_icon(app);
+    update_progress(app);
     invalidate_all(app);
 }
 
@@ -1414,6 +1502,7 @@ void close_tab(App& app, int index) {
     layout(app);
     update_title(app);
     update_icon(app); // before this the window still held the closed tab's icon
+    update_progress(app);
 }
 
 // Ctrl+Wheel: one point per notch. A normal window grows or shrinks around the
@@ -1504,6 +1593,10 @@ void drain_pty(App& app, Session& s) {
         if (active) update_title(app);
         invalidate_bar(app); // the bar shows every tab's title
     }
+    if (s.term.take_report_changed()) {
+        invalidate_bar(app); // ...and every tab's progress
+        update_progress(app);
+    }
     if (active) redraw_if_dirty(app); // a background tab is drawn in full when it comes forward
 }
 
@@ -1551,7 +1644,7 @@ void on_paint(App& app) {
     OverlayView view;
     frame.focused = app.focused;
     frame.cursor_on = !app.focused || app.blink_on;
-    frame.overlay = overlay_view(s, view) ? &view : nullptr;
+    frame.overlay = overlay_view(s, view, app.cfg.term.palette) ? &view : nullptr;
     frame.only_rows = everything ? nullptr : app.paint_rows.data();
     if (app.sel.active) {
         frame.selection = true;
@@ -1571,6 +1664,11 @@ void on_paint(App& app) {
     app.titles.clear();
     for (const auto& tab : app.tabs) app.titles.push_back(tab_label(*tab));
     frame.bar.tabs = &app.titles;
+    app.progress.clear();
+    for (const auto& tab : app.tabs)
+        app.progress.push_back(TabProgress{static_cast<uint8_t>(tab->term.progress_state()),
+                                           static_cast<uint8_t>(tab->term.progress_percent())});
+    frame.bar.progress = &app.progress;
     frame.bar.active = app.active;
     frame.bar.first = app.tab_first;
     frame.bar.hot = app.hot;
@@ -1970,6 +2068,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
     static App app; // static: too large and too long-lived for the stack
     app.cfg = load_config();
+    // For the taskbar's progress interface; kept for the life of the process.
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+
     bool from_args = false;
     app.command = child_command_line(app.cfg, from_args);
     app.new_command = app.command;

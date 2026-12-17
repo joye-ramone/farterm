@@ -18,7 +18,7 @@ struct OverlayView {
     int            row = 0;
     int            cols = 0;
     int            rows = 0;
-    const uint8_t* mask = nullptr;   // cols * rows, row-major; non-zero = draw the image on this cell
+    const uint8_t* mask = nullptr;   // cols * rows, row-major; 0 = no image on this cell, 1 = image, 2 = image in shadow
     const uint8_t* bgra = nullptr;   // premultiplied BGRA32
     int            width = 0;
     int            height = 0;
@@ -37,8 +37,15 @@ struct BarHit {
 // What the title bar shows: the tabs on the left (each with a cross to close
 // it), arrows when they do not all fit, the "+", the search box while a search
 // is on, and the window buttons on the right.
+// A tab's progress line. state: 0 none, 1 percent, 2 error, 3 busy without a percentage, 4 paused.
+struct TabProgress {
+    uint8_t state = 0;
+    uint8_t percent = 0;
+};
+
 struct BarState {
     const std::vector<std::wstring>* tabs = nullptr;
+    const std::vector<TabProgress>*  progress = nullptr; // one per tab, or null
     int                 active = 0;
     int                 first = 0;       // first tab shown when they do not all fit
     BarHit              hot;             // the part under the pointer...

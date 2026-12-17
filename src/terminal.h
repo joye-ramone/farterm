@@ -26,6 +26,9 @@ enum class CursorShape { Block, Underline, Bar };
 //   OSC 9999 ; clr ST                                    remove the image
 // Coordinates are zero-based cells of the visible screen. The path is not
 // validated here; the caller decides whether it may be opened.
+// What a program says about a long job it is doing (OSC 9;4).
+enum class ProgressState { None, Normal, Error, Indeterminate, Paused };
+
 struct ImageCommand {
     bool         clear = true;
     int          col = 0;
@@ -145,6 +148,14 @@ public:
     // The most recent image request since the last call, if any. Only one image
     // exists at a time, so older requests are simply superseded.
     bool take_image_command(ImageCommand& out);
+    // What the program reports about itself: the progress of a long job
+    // (OSC 9;4;state;percent) and the folder it is in (OSC 9;9;path, or
+    // OSC 7;file://...). Far sends all of these. take_report_changed() is true
+    // once after either has changed.
+    ProgressState       progress_state() const { return progress_state_; }
+    int                 progress_percent() const { return progress_percent_; }
+    const std::wstring& reported_dir() const { return reported_dir_; }
+    bool                take_report_changed();
 
 private:
     static int  on_damage(VTermRect rect, void* user);
@@ -209,8 +220,19 @@ private:
     bool                 damage_any_ = false;
     bool                 damage_all_ = true;
 
-    std::string  osc_buf_; // body of the OSC 9999 being received
+    std::string  osc_buf_; // body of the OSC being received (9999, 9 or 7)
     bool         osc_overflow_ = false;
+    void         parse_status_osc();
+    // Whether a row really continues the one above it (see row_ends_blank in the .cpp).
+    bool         row_ends_blank(int row) const;
+    bool         history_ends_blank(int cols) const;
+    bool         screen_row_continues(int row) const;
+    bool         top_joins_history() const;
+    void         parse_dir_osc();
+    ProgressState progress_state_ = ProgressState::None;
+    int           progress_percent_ = 0;
+    std::wstring  reported_dir_;
+    bool          report_changed_ = false;
     ImageCommand image_cmd_;
     bool         image_cmd_pending_ = false;
 };

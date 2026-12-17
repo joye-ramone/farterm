@@ -17,7 +17,8 @@ void close_handle(HANDLE& h) {
 
 } // namespace
 
-bool ConPty::start(const wchar_t* cmdline, int cols, int rows, HWND hwnd, UINT data_msg, UINT exit_msg, LPARAM tag) {
+bool ConPty::start(const wchar_t* cmdline, const wchar_t* dir, int cols, int rows, HWND hwnd, UINT data_msg,
+                   UINT exit_msg, LPARAM tag) {
     hwnd_ = hwnd;
     data_msg_ = data_msg;
     exit_msg_ = exit_msg;
@@ -60,7 +61,8 @@ bool ConPty::start(const wchar_t* cmdline, int cols, int rows, HWND hwnd, UINT d
 
         std::wstring cmd(cmdline); // CreateProcessW may modify the buffer
         ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
-                            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, nullptr, nullptr,
+                            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, nullptr,
+                            dir && *dir ? dir : nullptr,
                             &si.StartupInfo, &pi) != FALSE;
         DeleteProcThreadAttributeList(attrs);
     }
