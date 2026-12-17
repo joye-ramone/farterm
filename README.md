@@ -270,6 +270,7 @@ make farterm call on a server of the sender's choosing.
 | `src/config.*` | The ini file. |
 | `src/farterm.rc`, `src/farterm.ico` | The icon and the version information. `tools/make-icon.ps1` draws the icon. |
 | `tests/` | The tests: `unit/` without a window, `ui/` with real windows. |
+| `docs/` | Notes for later: free code signing, standard picture protocols. |
 | `plugin/` | The Far Quick View plugin. |
 | `far-patch/` | The optional patch to Far. |
 | `third_party/libvterm` | libvterm 0.3.3, unmodified (MIT licence). |

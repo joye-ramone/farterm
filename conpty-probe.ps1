@@ -27,6 +27,9 @@ public static class Child {
     W("A\u001b]9999;img;1;2;30;10;C:\\tmp\\x.png\u001b\\B\r\n");
     W("C\u001b]9999;clear\u0007D\r\n");
     W("E\u001b_Gapc-test\u001b\\F\r\n");
+    W("G\u001bPq\"1;1;2;2#0;2;100;0;0#0~~\u001b\\H\r\n");              // sixel (DCS)
+    W("I\u001b_Gf=24,s=1,v=1,a=T;AAAA\u001b\\J\r\n");                  // kitty graphics (APC)
+    W("K\u001b]1337;File=inline=1:AAAA\u0007L\r\n");                   // iTerm inline image (OSC)
     W("READY\r\n");
     Stopwatch sw = Stopwatch.StartNew();
     INPUT_RECORD[] buf = new INPUT_RECORD[16];
