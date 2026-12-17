@@ -58,6 +58,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
       - name: Package zip
+        id: package
         shell: pwsh
         run: |
           $dir = 'farterm-windows-x64'
@@ -66,14 +67,49 @@ jobs:
           Copy-Item out/FarTermQView $dir -Recurse
           Copy-Item far-patch $dir -Recurse
           Compress-Archive -Path "$dir/*" -DestinationPath farterm-windows-x64.zip -Force
-          'version: ' + (Get-Item out/farterm.exe).VersionInfo.FileVersion
+          $version = (Get-Item out/farterm.exe).VersionInfo.ProductVersion
+          "version: $version"
+          "version=$version" >> $env:GITHUB_OUTPUT
           Get-ChildItem $dir -Recurse -File | ForEach-Object { '{0,9:N0}  {1}' -f $_.Length, $_.FullName.Substring((Resolve-Path $dir).Path.Length + 1) }
 
       - name: Upload Windows x64 artifact
+        id: upload-unsigned
         uses: actions/upload-artifact@v4
         with:
           name: farterm-windows-x64
           path: farterm-windows-x64/
+
+      # Code signing through SignPath Foundation (docs/code-signing.md). Only for a
+      # release tag, and only once the repository variable SIGNPATH_ORGANIZATION_ID
+      # is set, which is done after SignPath has accepted the project. The step
+      # waits until the signing request has been approved in SignPath.
+      - name: Sign the release files
+        id: sign
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+          parameters: |
+            version: "${{ steps.package.outputs.version }}"
+
+      - name: Package the signed files
+        if: steps.sign.outcome == 'success'
+        shell: pwsh
+        run: |
+          foreach ($file in 'signed/farterm.exe', 'signed/FarTermQView/FarTermQView.dll') {
+            $signature = Get-AuthenticodeSignature $file
+            "$file : $($signature.Status), $($signature.SignerCertificate.Subject)"
+            if ($signature.Status -ne 'Valid') { throw "not signed: $file" }
+          }
+          Compress-Archive -Path signed/* -DestinationPath farterm-windows-x64.zip -Force
+          Copy-Item signed/farterm.exe out/farterm.exe -Force
 
       - name: Publish GitHub Release (on v* tag)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -82,6 +118,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:GITHUB_REF_NAME
+          $notes = @()
+          if (Test-Path signed) {
+            $notes = @('--notes', 'Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). See the [code signing policy](https://github.com/joye-ramone/farterm#code-signing-policy).')
+          }
           gh release create $tag farterm-windows-x64.zip out/farterm.exe `
             --title "farterm $tag" `
-            --generate-notes
+            --generate-notes @notes

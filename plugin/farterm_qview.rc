@@ -1,0 +1,33 @@
+// Version information of FarTermQView.dll: the same product name and version as farterm.exe.
+#include <winver.h>
+
+#include "version.h"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     FARTERM_VERSION_MAJOR, FARTERM_VERSION_MINOR, FARTERM_VERSION_PATCH, FARTERM_VERSION_BUILD
+PRODUCTVERSION  FARTERM_VERSION_MAJOR, FARTERM_VERSION_MINOR, FARTERM_VERSION_PATCH, FARTERM_VERSION_BUILD
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_DLL
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0" // English (United States), Unicode
+        BEGIN
+            VALUE "FileDescription", "farterm Quick View plugin for Far Manager"
+            VALUE "ProductName", "farterm"
+            VALUE "FileVersion", FARTERM_VERSION_TEXT
+            VALUE "ProductVersion", FARTERM_VERSION_TEXT
+            VALUE "InternalName", "FarTermQView"
+            VALUE "OriginalFilename", "FarTermQView.dll"
+            VALUE "LegalCopyright", "MIT licence"
+            VALUE "Comments", "https://github.com/joye-ramone/farterm"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

@@ -125,8 +125,10 @@ if(FAR_SDK_DIR)
     add_library(FarTermQView SHARED
         plugin/farterm_qview.cpp
         plugin/farterm_qview.def
+        plugin/farterm_qview.rc
     )
     target_include_directories(FarTermQView SYSTEM PRIVATE ${FAR_SDK_DIR})
+    target_include_directories(FarTermQView PRIVATE ${CMAKE_BINARY_DIR}/generated) # version.h
     target_compile_definitions(FarTermQView PRIVATE
         UNICODE _UNICODE NOMINMAX _HAS_EXCEPTIONS=0
     )

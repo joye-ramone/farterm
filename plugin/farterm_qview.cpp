@@ -13,6 +13,8 @@
 
 #include <plugin.hpp>
 
+#include "version.h"
+
 #include <initguid.h>
 
 #include <string>
@@ -129,7 +131,7 @@ void evaluate_later() {
 void WINAPI GetGlobalInfoW(GlobalInfo* info) {
     info->StructSize = sizeof(GlobalInfo);
     info->MinFarVersion = FARMANAGERVERSION;
-    info->Version = MAKEFARVERSION(0, 1, 0, 0, VS_RELEASE);
+    info->Version = MAKEFARVERSION(FARTERM_VERSION_MAJOR, FARTERM_VERSION_MINOR, FARTERM_VERSION_PATCH, FARTERM_VERSION_BUILD, VS_RELEASE);
     info->Guid = kPluginGuid;
     info->Title = L"FarTermQView";
     info->Description = L"Pictures in the Quick View panel when Far runs in farterm";
