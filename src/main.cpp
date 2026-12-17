@@ -11,6 +11,10 @@
 // Keys the terminal keeps for itself; every other key goes to the application:
 //   Ctrl+Shift+T / Ctrl+Shift+W        new tab / close tab
 //   Ctrl+Shift+PgDn / Ctrl+Shift+PgUp  next / previous tab
+//   Ctrl+Shift+R                       name the tab (Enter keeps the name, Esc does not;
+//                                      an empty name gives the tab its own title back)
+//   Ctrl+Shift+F                       search: type the text; Enter or F3 goes to the match
+//                                      before, Shift+Enter or Shift+F3 to the one after, Esc ends
 //   Ctrl+Shift+C / Ctrl+Shift+V        copy the selection / paste
 //   Shift+PgUp / Shift+PgDn            page through history (outside full-screen programs)
 // While text is selected: Enter, Ctrl+C or Ctrl+Ins copy it, Esc drops it.
@@ -18,6 +22,12 @@
 // The window has no Win32 caption. Its place is taken by a bar farterm draws:
 // the tabs, a "+", and the minimize / maximize / close buttons. The bare part
 // of the bar moves the window, and a double-click there maximizes it.
+// A tab is closed by its cross (or a middle click), moved by dragging it, and
+// named by a double-click. Tabs that do not fit are reached with the two arrows
+// that then appear after them, or with the wheel over the bar.
+//
+// History: the strip at the right edge is the scrollbar; the wheel scrolls too.
+// When the window changes width, history is wrapped again to fit.
 //
 // Mouse: dragging selects text when the application has not asked for the mouse;
 // Shift+drag always does (Far asks for the mouse). Double-click selects a word.
@@ -98,6 +108,7 @@ struct Overlay {
 struct Session {
     uint64_t     id = 0; // tag of this session's window messages
     std::wstring name;   // profile it was opened from: the tab's label until the program sets a title
+    std::wstring custom_name; // the name the user gave the tab; wins over both
     HICON        icon_big = nullptr;   // the icon of the program it was started with, if it has one
     HICON        icon_small = nullptr;
     Terminal    term;
@@ -190,6 +201,10 @@ struct Perf {
     }
 };
 
+// What is being typed into the title bar, if anything. While it is, the
+// keyboard belongs to the bar and nothing reaches the application.
+enum class Entry { None, Rename, Find };
+
 struct App {
     HWND     hwnd = nullptr;
     Config   cfg;
@@ -207,12 +222,33 @@ struct App {
     wchar_t   key_char[512] = {}; // character sent with each key-down, replayed on its key-up
     UINT      swallow_up_vk = 0;  // key-up of a shortcut we handled ourselves
     bool      swallow_rbutton_up = false;
+    bool      swallow_lbutton_up = false; // the press went to the scrollbar: so does the release
     int       wheel_accum = 0;
     Selection sel;
 
-    int  hot_button = Renderer::kBarNone;  // window button under the pointer
-    int  down_button = Renderer::kBarNone; // window button being pressed
-    bool tracking_bar = false;             // waiting for the pointer to leave the bar's buttons
+    int    tab_first = 0;           // first tab shown when they do not all fit
+    BarHit hot;                     // part of the bar under the pointer
+    BarHit down;                    // part of the bar being pressed
+    bool   tracking_bar = false;    // waiting for the pointer to leave the window buttons
+    bool   tracking_client = false; // ...or the rest of the window
+
+    int  drag_tab = -1; // tab being dragged to a new place
+    int  drag_from_x = 0;
+    bool drag_moved = false;
+
+    bool scroll_hot = false;  // the pointer is on the scrollbar
+    bool scroll_drag = false; // the thumb is being dragged...
+    int  scroll_grab = 0;     // ...by this point of it, measured from its top
+
+    Entry        entry = Entry::None;
+    std::wstring entry_text;
+    uint64_t     rename_id = 0; // session whose name is being typed
+    bool         find_failed = false;
+    bool         has_match = false;
+    uint64_t     match_row0 = 0; // rows by name: row + Terminal::history_dropped()
+    uint64_t     match_row1 = 0;
+    int          match_col0 = 0;
+    int          match_col1 = 0;
 
     UINT blink_ms = 0;    // half period of the cursor blink; 0 = steady
     bool blink_on = true; // the cursor is in its visible half
@@ -247,6 +283,7 @@ const TabProfile* find_profile(const Config& cfg, const std::wstring& name) {
 
 const std::wstring& tab_label(const Session& s) {
     static const std::wstring fallback = L"farterm";
+    if (!s.custom_name.empty()) return s.custom_name;
     if (!s.term.title().empty()) return s.term.title();
     return s.name.empty() ? fallback : s.name;
 }
@@ -264,6 +301,36 @@ void invalidate_bar(App& app) {
     GetClientRect(app.hwnd, &rc);
     rc.bottom = app.renderer.top_inset();
     InvalidateRect(app.hwnd, &rc, FALSE);
+}
+
+void invalidate_scrollbar(App& app) {
+    RECT rc{};
+    GetClientRect(app.hwnd, &rc);
+    rc.left = rc.right - app.renderer.scrollbar_width();
+    rc.top = app.renderer.top_inset();
+    InvalidateRect(app.hwnd, &rc, FALSE);
+}
+
+BarHit bar_hit(App& app, int x, int y) {
+    return app.renderer.bar_at(x, y, static_cast<int>(app.tabs.size()), app.tab_first, app.entry == Entry::Find);
+}
+
+Renderer::BarLayout bar_layout(App& app) {
+    return app.renderer.bar_layout(static_cast<int>(app.tabs.size()), app.tab_first, app.entry == Entry::Find);
+}
+
+// When the tabs do not all fit: keeps the active one among those shown.
+void show_active_tab(App& app) {
+    const Renderer::BarLayout l = bar_layout(app);
+    int first = l.first;
+    if (app.active < first) first = app.active;
+    if (app.active >= first + l.shown) first = app.active - l.shown + 1;
+    app.tab_first = std::max(0, first);
+}
+
+// History that can be scrolled to: none on the alternate screen.
+int shown_history(const Session& s) {
+    return s.term.alt_screen() ? 0 : s.term.history_size();
 }
 
 // Rows [first, end) of the active tab.
@@ -309,7 +376,8 @@ void append_utf16(std::wstring& out, uint32_t cp) {
     }
 }
 
-// Lines are joined with CR LF; blanks at the end of a line are not copied.
+// Lines are joined with CR LF; blanks at the end of a line are not copied. A
+// line that wraps over several rows is copied as the one line it is.
 std::wstring selection_text(App& app) {
     const Terminal& term = cur(app).term;
     int             r0, c0, r1, c1;
@@ -319,8 +387,9 @@ std::wstring selection_text(App& app) {
     std::wstring line;
     CellView     cell;
     for (int r = r0; r <= r1; ++r) {
-        const int from = r == r0 ? c0 : 0;
-        const int to = std::min(term.cols() - 1, r == r1 ? c1 : term.cols() - 1);
+        const bool wraps = r != r1 && term.wraps_to_next(r);
+        const int  from = r == r0 ? c0 : 0;
+        const int  to = std::min((wraps ? term.wrapped_cells(r) : term.cols()) - 1, r == r1 ? c1 : term.cols() - 1);
         line.clear();
         for (int c = from; c <= to; ++c) {
             term.get_cell(r, c, cell);
@@ -334,9 +403,10 @@ std::wstring selection_text(App& app) {
                 append_utf16(line, cp);
             }
         }
-        while (!line.empty() && line.back() == L' ') line.pop_back();
+        if (!wraps)
+            while (!line.empty() && line.back() == L' ') line.pop_back();
         out += line;
-        if (r != r1) out += L"\r\n";
+        if (r != r1 && !wraps) out += L"\r\n";
     }
     return out;
 }
@@ -495,6 +565,163 @@ void new_tab(App& app);
 void open_tab(App& app, const std::wstring& command, const std::wstring& name);
 void close_tab(App& app, int index);
 void switch_tab(App& app, int index);
+void update_title(App& app);
+
+// ---------------------------------------------------------------------------
+// Typing into the title bar: a tab's name, or the text to search for.
+// ---------------------------------------------------------------------------
+
+std::u32string to_codepoints(const std::wstring& text) {
+    std::u32string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        char32_t cp = text[i];
+        if (cp >= 0xD800 && cp < 0xDC00 && i + 1 < text.size() && text[i + 1] >= 0xDC00 && text[i + 1] < 0xE000)
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (static_cast<char32_t>(text[++i]) - 0xDC00);
+        out += cp;
+    }
+    return out;
+}
+
+// Goes to the match before the current one (`backward`: towards older text) or
+// after it, starting over at the other end when there is none. `again`: the
+// text has just changed, so the place already shown may be the match.
+void find_next(App& app, bool backward, bool again) {
+    clear_selection(app); // the view may move under it
+    Terminal&            term = cur(app).term;
+    const std::u32string needle = to_codepoints(app.entry_text);
+    const bool           had = app.has_match;
+    app.has_match = false;
+    app.find_failed = false;
+    if (!needle.empty()) {
+        const int total = term.total_rows();
+        const int far_end = backward ? total : -1;
+        int       row = far_end;
+        int       col = 0;
+        if (had && app.match_row0 >= term.history_dropped() &&
+            app.match_row0 - term.history_dropped() < static_cast<uint64_t>(total)) {
+            row = static_cast<int>(app.match_row0 - term.history_dropped());
+            col = app.match_col0 + (again ? (backward ? 1 : -1) : 0);
+        }
+        TextMatch  m;
+        const bool found = term.find(needle, row, col, backward, m) ||
+                           (row != far_end && term.find(needle, far_end, 0, backward, m));
+        if (found) {
+            app.has_match = true;
+            app.match_row0 = static_cast<uint64_t>(m.row0) + term.history_dropped();
+            app.match_row1 = static_cast<uint64_t>(m.row1) + term.history_dropped();
+            app.match_col0 = m.col0;
+            app.match_col1 = m.col1;
+            const int view = term.view_row_of(m.row0);
+            if (view < 0 || view >= term.rows()) // bring it into view, a third of the way down
+                term.scroll_to(std::clamp(term.rows() / 3 - m.row0 + term.history_size(), 0, term.history_size()));
+        } else {
+            app.find_failed = true;
+        }
+    }
+    bool all = false;
+    term.take_damage(app.damage, all);
+    invalidate_all(app);
+}
+
+// Ends the typing. `keep`: a name that was typed is given to its tab.
+void end_entry(App& app, bool keep) {
+    if (app.entry == Entry::None) return;
+    const Entry was = app.entry;
+    app.entry = Entry::None;
+    if (was == Entry::Rename && keep) {
+        if (Session* s = find_session(app, app.rename_id)) {
+            std::wstring& name = app.entry_text;
+            while (!name.empty() && name.back() == L' ') name.pop_back();
+            name.erase(0, name.find_first_not_of(L' '));
+            s->custom_name = name;
+            if (s == &cur(app)) update_title(app);
+        }
+    }
+    app.entry_text.clear();
+    app.has_match = false;
+    app.find_failed = false;
+    if (was == Entry::Find) {
+        show_active_tab(app); // the box is gone: the tabs have more room
+        invalidate_all(app);
+    }
+    invalidate_bar(app);
+}
+
+void start_rename(App& app, int index) {
+    if (index < 0 || index >= static_cast<int>(app.tabs.size())) return;
+    end_entry(app, true);
+    const Session& s = *app.tabs[static_cast<size_t>(index)];
+    app.entry = Entry::Rename;
+    app.rename_id = s.id;
+    app.entry_text = s.custom_name;
+    invalidate_bar(app);
+}
+
+void start_find(App& app) {
+    end_entry(app, true);
+    app.entry = Entry::Find;
+    show_active_tab(app); // the box takes room from the tabs
+    invalidate_bar(app);
+}
+
+void entry_changed(App& app) {
+    if (app.entry == Entry::Find) find_next(app, true, true);
+    invalidate_bar(app);
+}
+
+void entry_char(App& app, wchar_t ch) {
+    if (ch < 0x20 || ch == 0x7F || app.entry_text.size() >= 256) return;
+    app.entry_text += ch;
+    entry_changed(app);
+}
+
+// The first line of the clipboard's text, added to what is being typed.
+void entry_paste(App& app) {
+    if (!OpenClipboard(app.hwnd)) return;
+    std::wstring text;
+    if (const HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* p = static_cast<const wchar_t*>(GlobalLock(h))) {
+            text.assign(p, wcsnlen(p, 256));
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    text.erase(std::min(text.find_first_of(L"\r\n"), text.size()));
+    text.erase(std::min(256 - std::min<size_t>(256, app.entry_text.size()), text.size()));
+    if (text.empty()) return;
+    app.entry_text += text;
+    entry_changed(app);
+}
+
+// A key pressed while the bar has the keyboard.
+void entry_key(App& app, UINT vk, bool ctrl, bool shift, const wchar_t* chars, int count) {
+    switch (vk) {
+    case VK_ESCAPE:
+        end_entry(app, false);
+        return;
+    case VK_RETURN:
+        if (app.entry == Entry::Rename)
+            end_entry(app, true);
+        else
+            find_next(app, !shift, false);
+        return;
+    case VK_F3:
+        if (app.entry == Entry::Find) find_next(app, !shift, false);
+        return;
+    case VK_BACK:
+        if (app.entry_text.empty()) return;
+        app.entry_text.pop_back();
+        if (!app.entry_text.empty() && app.entry_text.back() >= 0xD800 && app.entry_text.back() < 0xDC00)
+            app.entry_text.pop_back(); // the other half of a surrogate pair
+        entry_changed(app);
+        return;
+    }
+    if (ctrl && vk == 'V') {
+        entry_paste(app);
+        return;
+    }
+    for (int i = 0; i < count; ++i) entry_char(app, chars[i]);
+}
 
 bool is_modifier_key(UINT vk) {
     return vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN ||
@@ -525,6 +752,22 @@ void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp) {
 
     if (vk == VK_PROCESSKEY) return; // IME is composing; its text arrives later as WM_CHAR
 
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+
+    // A name or a search text is being typed in the bar: the keys are its own.
+    if (app.entry != Entry::None) {
+        if (!down) return;
+        if (vk == VK_PACKET) {
+            for (int i = 0; i < count; ++i) entry_char(app, chars[i]);
+            return;
+        }
+        app.swallow_up_vk = vk; // the typing may end with this key; its release is not the application's
+        entry_key(app, vk, ctrl, shift, chars, count);
+        return;
+    }
+
     if (vk == VK_PACKET) { // injected Unicode: no real key to report
         for (int i = 0; i < count; ++i) send_char(app, chars[i]);
         return;
@@ -535,19 +778,18 @@ void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp) {
         return;
     }
 
-    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-    const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
-
     // The terminal's own shortcuts, all on Ctrl+Shift.
     if (down && ctrl && shift && !alt &&
-        (vk == 'T' || vk == 'W' || vk == 'C' || vk == 'V' || vk == VK_NEXT || vk == VK_PRIOR)) {
+        (vk == 'T' || vk == 'W' || vk == 'C' || vk == 'V' || vk == 'F' || vk == 'R' || vk == VK_NEXT ||
+         vk == VK_PRIOR)) {
         app.swallow_up_vk = vk;
         if (held) return;
         const int count_tabs = static_cast<int>(app.tabs.size());
         switch (vk) {
         case 'T': new_tab(app); break;
         case 'W': close_tab(app, app.active); break; // may close the window
+        case 'F': start_find(app); break;
+        case 'R': start_rename(app, app.active); break;
         case 'C': copy_selection(app, false); break;
         case 'V': paste(app); break;
         case VK_NEXT: switch_tab(app, (app.active + 1) % count_tabs); break;
@@ -661,15 +903,83 @@ bool mouse_selects(App& app, WPARAM wp) {
     return !cur(app).term.mouse_reporting() || (wp & MK_SHIFT) != 0;
 }
 
+void set_bar_state(App& app, BarHit hot, BarHit down);
+void press_bar_part(App& app, BarHit part);
+
+// Puts a tab in another place among the tabs; the active tab stays the active one.
+void move_tab(App& app, int from, int to) {
+    const int count = static_cast<int>(app.tabs.size());
+    if (from == to || from < 0 || to < 0 || from >= count || to >= count) return;
+    const Session* const active = &cur(app);
+    std::unique_ptr<Session> tab = std::move(app.tabs[static_cast<size_t>(from)]);
+    app.tabs.erase(app.tabs.begin() + from);
+    app.tabs.insert(app.tabs.begin() + to, std::move(tab));
+    for (int i = 0; i < count; ++i)
+        if (app.tabs[static_cast<size_t>(i)].get() == active) app.active = i;
+    show_active_tab(app);
+    invalidate_bar(app);
+}
+
+void scroll_view_to(App& app, int offset) {
+    cur(app).term.scroll_to(offset);
+    redraw_if_dirty(app);
+}
+
 void on_lbutton_down(App& app, WPARAM wp, LPARAM lp, bool double_click) {
     const int x = GET_X_LPARAM(lp);
     const int y = GET_Y_LPARAM(lp);
     if (y < app.renderer.top_inset()) {
-        const int hit = app.renderer.bar_at(x, y, static_cast<int>(app.tabs.size()));
-        if (hit == Renderer::kBarNew)
-            new_tab(app);
-        else if (hit >= 0)
-            switch_tab(app, hit);
+        const BarHit hit = bar_hit(app, x, y);
+        // A click anywhere but on the name being typed ends the typing; the name is kept.
+        if (app.entry == Entry::Rename) {
+            const Session* const edited = find_session(app, app.rename_id);
+            if (hit.tab >= 0 && app.tabs[static_cast<size_t>(hit.tab)].get() == edited) return;
+            end_entry(app, true);
+        }
+        switch (hit.part) {
+        case BarPart::Tab:
+            if (double_click) {
+                start_rename(app, hit.tab);
+                break;
+            }
+            switch_tab(app, hit.tab); // and from here on it can be dragged to another place
+            app.drag_tab = hit.tab;
+            app.drag_from_x = x;
+            app.drag_moved = false;
+            SetCapture(app.hwnd);
+            break;
+        case BarPart::TabClose:
+        case BarPart::New:
+        case BarPart::Earlier:
+        case BarPart::Later: // pressed now, done when the button comes up on the same part
+            set_bar_state(app, hit, hit);
+            SetCapture(app.hwnd);
+            break;
+        default:
+            break;
+        }
+        return;
+    }
+    if (app.entry == Entry::Rename) end_entry(app, true);
+
+    if (app.renderer.in_scrollbar(x, y)) { // never the application's, even when it has the mouse
+        Session&  s = cur(app);
+        const int history = shown_history(s);
+        app.swallow_lbutton_up = true;
+        if (history <= 0) return;
+        int top, height;
+        app.renderer.scroll_thumb(history, s.term.rows(), s.term.scroll_offset(), top, height);
+        const int page = std::max(1, s.term.rows() - 1);
+        if (y < top) {
+            scroll_view_to(app, s.term.scroll_offset() + page);
+        } else if (y >= top + height) {
+            scroll_view_to(app, s.term.scroll_offset() - page);
+        } else {
+            app.scroll_drag = true;
+            app.scroll_grab = y - top;
+            SetCapture(app.hwnd);
+            invalidate_scrollbar(app);
+        }
         return;
     }
     if (!mouse_selects(app, wp)) {
@@ -701,10 +1011,42 @@ void on_lbutton_down(App& app, WPARAM wp, LPARAM lp, bool double_click) {
     SetCapture(app.hwnd);
 }
 
-void set_bar_buttons(App& app, int hot, int down);
-
 void on_mouse_move(App& app, LPARAM lp) {
-    set_bar_buttons(app, Renderer::kBarNone, Renderer::kBarNone); // the pointer is off the window buttons
+    const int x = GET_X_LPARAM(lp);
+    const int y = GET_Y_LPARAM(lp);
+
+    if (app.scroll_drag) { // the thumb follows the pointer
+        const Session& s = cur(app);
+        scroll_view_to(app, app.renderer.scroll_offset_at(y - app.scroll_grab, shown_history(s), s.term.rows()));
+        return;
+    }
+    if (app.drag_tab >= 0) { // the tab goes where the pointer is, one place at a time
+        if (!app.drag_moved && std::abs(x - app.drag_from_x) < GetSystemMetrics(SM_CXDRAG)) return;
+        app.drag_moved = true;
+        const Renderer::BarLayout l = bar_layout(app);
+        const int slot = std::clamp(x / std::max(1, l.tab_w), 0, std::max(0, l.shown - 1));
+        const int target = std::min(l.first + slot, static_cast<int>(app.tabs.size()) - 1);
+        if (target != app.drag_tab) {
+            move_tab(app, app.drag_tab, target);
+            app.drag_tab = target;
+        }
+        return;
+    }
+
+    // What lights up under the pointer: the bar's small buttons and the scrollbar.
+    BarHit hot = y < app.renderer.top_inset() ? bar_hit(app, x, y) : BarHit{};
+    if (hot.part == BarPart::Tab || hot.part == BarPart::Find) hot = BarHit{};
+    set_bar_state(app, hot, app.down);
+    const bool on_scrollbar = app.renderer.in_scrollbar(x, y);
+    if (on_scrollbar != app.scroll_hot) {
+        app.scroll_hot = on_scrollbar;
+        invalidate_scrollbar(app);
+    }
+    if ((hot.part != BarPart::None || on_scrollbar) && !app.tracking_client) {
+        TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, app.hwnd, 0};
+        app.tracking_client = TrackMouseEvent(&track) != FALSE;
+    }
+
     if (!app.sel.dragging) {
         if (cur(app).term.mouse_reporting()) track_mouse(app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         return;
@@ -720,6 +1062,30 @@ void on_mouse_move(App& app, LPARAM lp) {
 }
 
 void on_lbutton_up(App& app, LPARAM lp) {
+    const bool swallow = app.swallow_lbutton_up;
+    app.swallow_lbutton_up = false;
+    if (app.scroll_drag) {
+        app.scroll_drag = false;
+        ReleaseCapture();
+        invalidate_scrollbar(app);
+        return;
+    }
+    if (swallow) return;
+    if (app.drag_tab >= 0) {
+        app.drag_tab = -1;
+        ReleaseCapture();
+        return;
+    }
+    if (app.down.part != BarPart::None) { // a small button of the bar: it acts if the pointer is still on it
+        const BarHit down = app.down;
+        const BarHit hit = GET_Y_LPARAM(lp) < app.renderer.top_inset()
+                               ? bar_hit(app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp))
+                               : BarHit{};
+        ReleaseCapture();
+        set_bar_state(app, hit == down ? hit : BarHit{}, BarHit{});
+        if (hit == down) press_bar_part(app, hit);
+        return;
+    }
     if (!app.sel.dragging) {
         forward_button(app, 1, false, lp);
         return;
@@ -913,8 +1279,22 @@ SIZE window_size_for(HWND hwnd, int w, int h) {
     return SIZE{rc.right - rc.left, rc.bottom};
 }
 
+// The grid that fits the client area beside the title bar and the scrollbar.
+void grid_size(App& app, int& cols, int& rows) {
+    RECT rc{};
+    GetClientRect(app.hwnd, &rc);
+    cols = std::max(2, (static_cast<int>(rc.right) - app.renderer.scrollbar_width()) / app.renderer.cell_width());
+    rows = std::max(1, (static_cast<int>(rc.bottom) - app.renderer.bar_height()) / app.renderer.cell_height());
+}
+
+// Outer size of the window that holds a grid of cols x rows.
+SIZE window_size_for_grid(App& app, int cols, int rows) {
+    return window_size_for(app.hwnd, cols * app.renderer.cell_width() + app.renderer.scrollbar_width(),
+                           rows * app.renderer.cell_height() + app.renderer.bar_height());
+}
+
 // Fits the grid to the client area and tells every tab's libvterm and ConPTY.
-// The title bar takes a strip at the top.
+// The title bar takes a strip at the top, the scrollbar one at the right.
 void layout(App& app) {
     RECT rc{};
     GetClientRect(app.hwnd, &rc);
@@ -923,8 +1303,10 @@ void layout(App& app) {
     app.renderer.set_top_inset(inset);
     app.renderer.resize(static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom));
 
-    const int cols = std::max(2, static_cast<int>(rc.right) / app.renderer.cell_width());
-    const int rows = std::max(1, (static_cast<int>(rc.bottom) - inset) / app.renderer.cell_height());
+    int cols, rows;
+    grid_size(app, cols, rows);
+    app.has_match = false; // the rows it named are not where they were
+    show_active_tab(app);
     for (const auto& s : app.tabs) {
         if (cols != s->term.cols() || rows != s->term.rows()) {
             clear_overlay(app, *s); // its cell coordinates mean nothing in the new grid
@@ -942,11 +1324,8 @@ void layout(App& app) {
 }
 
 void open_tab(App& app, const std::wstring& command, const std::wstring& name) {
-    RECT rc{};
-    GetClientRect(app.hwnd, &rc);
-    const int inset = app.renderer.bar_height();
-    const int cols = std::max(2, static_cast<int>(rc.right) / app.renderer.cell_width());
-    const int rows = std::max(1, (static_cast<int>(rc.bottom) - inset) / app.renderer.cell_height());
+    int cols, rows;
+    grid_size(app, cols, rows);
 
     auto s = std::make_unique<Session>();
     s->id = app.next_session_id++;
@@ -962,6 +1341,7 @@ void open_tab(App& app, const std::wstring& command, const std::wstring& name) {
     load_icons(*s, command);
 
     if (!app.tabs.empty()) {
+        end_entry(app, true);
         clear_selection(app);
         if (app.focused) cur(app).term.focus(false);
     }
@@ -997,9 +1377,11 @@ void show_profile_menu(App& app, int x, int y) {
 
 void switch_tab(App& app, int index) {
     if (index < 0 || index >= static_cast<int>(app.tabs.size()) || index == app.active) return;
+    end_entry(app, true);
     clear_selection(app);
     if (app.focused) cur(app).term.focus(false);
     app.active = index;
+    show_active_tab(app);
     if (app.focused) cur(app).term.focus(true);
     bool all = false;
     cur(app).term.take_damage(app.damage, all);
@@ -1012,6 +1394,13 @@ void switch_tab(App& app, int index) {
 // Closing a tab ends its child process. The last tab takes the window with it.
 void close_tab(App& app, int index) {
     if (index < 0 || index >= static_cast<int>(app.tabs.size())) return;
+    // Typing that belongs to this tab ends with it; a tab being dragged is let go.
+    if ((app.entry == Entry::Rename && app.tabs[static_cast<size_t>(index)]->id == app.rename_id) ||
+        (app.entry == Entry::Find && index == app.active))
+        end_entry(app, false);
+    app.drag_tab = -1;
+    app.hot = BarHit{};
+    app.down = BarHit{};
     clear_selection(app);
     const bool was_active = index == app.active;
     app.tabs.erase(app.tabs.begin() + index);
@@ -1037,8 +1426,7 @@ void zoom(App& app, int steps) {
     if (!app.renderer.set_font_pt(pt)) return;
 
     if (!IsZoomed(app.hwnd)) {
-        const SIZE size = window_size_for(app.hwnd, cols * app.renderer.cell_width(),
-                                          rows * app.renderer.cell_height() + app.renderer.bar_height());
+        const SIZE size = window_size_for_grid(app, cols, rows);
         SetWindowPos(app.hwnd, nullptr, 0, 0, size.cx, size.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     layout(app);
@@ -1055,14 +1443,24 @@ void on_mouse_wheel(App& app, WPARAM wp, LPARAM lp) {
         return;
     }
 
+    POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; // wheel coordinates are screen-relative
+    ScreenToClient(app.hwnd, &pt);
+    if (pt.y < app.renderer.top_inset()) { // over the bar: through the tabs that do not fit
+        app.tab_first = app.renderer
+                            .bar_layout(static_cast<int>(app.tabs.size()), std::max(0, app.tab_first - notches),
+                                        app.entry == Entry::Find)
+                            .first;
+        invalidate_bar(app);
+        return;
+    }
+
+    // Over the scrollbar the wheel is history's even when the application has the mouse.
     Session& s = cur(app);
-    if (!s.term.mouse_reporting()) {
+    if (!s.term.mouse_reporting() || (app.renderer.in_scrollbar(pt.x, pt.y) && shown_history(s) > 0)) {
         s.term.scroll_lines(notches * kWheelLines); // wheel up = back in history
         redraw_if_dirty(app);
         return;
     }
-    POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; // wheel coordinates are screen-relative
-    ScreenToClient(app.hwnd, &pt);
     track_mouse(app, pt.x, pt.y);
     const int button = notches > 0 ? 4 : 5;
     for (int i = 0; i < std::abs(notches); ++i) s.term.mouse_button(button, true, mouse_modifiers());
@@ -1158,14 +1556,35 @@ void on_paint(App& app) {
         frame.selection = true;
         sel_range(app.sel, frame.sel_row0, frame.sel_col0, frame.sel_row1, frame.sel_col1);
     }
+    if (app.has_match && app.match_row0 >= s.term.history_dropped()) {
+        frame.match = true;
+        frame.match_row0 = s.term.view_row_of(static_cast<int>(app.match_row0 - s.term.history_dropped()));
+        frame.match_row1 = s.term.view_row_of(static_cast<int>(app.match_row1 - s.term.history_dropped()));
+        frame.match_col0 = app.match_col0;
+        frame.match_col1 = app.match_col1;
+    }
+    frame.history = shown_history(s);
+    frame.scroll_offset = s.term.scroll_offset();
+    frame.scroll_hot = app.scroll_hot || app.scroll_drag;
+
     app.titles.clear();
     for (const auto& tab : app.tabs) app.titles.push_back(tab_label(*tab));
-    frame.tabs = &app.titles;
-    frame.active_tab = app.active;
+    frame.bar.tabs = &app.titles;
+    frame.bar.active = app.active;
+    frame.bar.first = app.tab_first;
+    frame.bar.hot = app.hot;
+    frame.bar.pressed = app.down.part != BarPart::None && app.down == app.hot;
+    frame.bar.maximized = IsZoomed(app.hwnd) != FALSE;
+    if (app.entry == Entry::Rename) {
+        for (int i = 0; i < static_cast<int>(app.tabs.size()); ++i)
+            if (app.tabs[static_cast<size_t>(i)]->id == app.rename_id) frame.bar.edit_tab = i;
+        frame.bar.edit_text = &app.entry_text;
+    } else if (app.entry == Entry::Find) {
+        frame.bar.find = true;
+        frame.bar.find_text = &app.entry_text;
+        frame.bar.find_failed = app.find_failed;
+    }
     frame.draw_bar = bar;
-    frame.maximized = IsZoomed(app.hwnd) != FALSE;
-    frame.hot_button = app.hot_button;
-    frame.button_down = app.down_button != Renderer::kBarNone && app.down_button == app.hot_button;
     app.renderer.paint(s.term, frame);
     EndPaint(app.hwnd, &ps);
 
@@ -1229,37 +1648,60 @@ LRESULT on_nchittest(App& app, WPARAM wp, LPARAM lp) {
     if (hit != HTCLIENT) return hit; // the side and bottom borders
     if (pt.y >= app.renderer.top_inset()) return HTCLIENT;
     if (top_edge) return HTTOP;
-    switch (app.renderer.bar_at(pt.x, pt.y, static_cast<int>(app.tabs.size()))) {
-    case Renderer::kBarMin: return HTMINBUTTON;
-    case Renderer::kBarMax: return HTMAXBUTTON;
-    case Renderer::kBarClose: return HTCLOSE;
-    case Renderer::kBarNone: return HTCAPTION;
-    default: return HTCLIENT; // tabs and the "+": ordinary clicks
+    switch (bar_hit(app, pt.x, pt.y).part) {
+    case BarPart::Min: return HTMINBUTTON;
+    case BarPart::Max: return HTMAXBUTTON;
+    case BarPart::Close: return HTCLOSE;
+    case BarPart::None: return HTCAPTION;
+    default: return HTCLIENT; // tabs, their crosses, the arrows, the "+", the search box: ordinary clicks
     }
 }
 
-int button_from_hit(WPARAM hit) {
+BarHit button_from_hit(WPARAM hit) {
     switch (hit) {
-    case HTMINBUTTON: return Renderer::kBarMin;
-    case HTMAXBUTTON: return Renderer::kBarMax;
-    case HTCLOSE: return Renderer::kBarClose;
-    default: return Renderer::kBarNone;
+    case HTMINBUTTON: return BarHit{BarPart::Min};
+    case HTMAXBUTTON: return BarHit{BarPart::Max};
+    case HTCLOSE: return BarHit{BarPart::Close};
+    default: return BarHit{};
     }
 }
 
-void set_bar_buttons(App& app, int hot, int down) {
-    if (hot == app.hot_button && down == app.down_button) return;
-    app.hot_button = hot;
-    app.down_button = down;
+void set_bar_state(App& app, BarHit hot, BarHit down) {
+    if (hot == app.hot && down == app.down) return;
+    app.hot = hot;
+    app.down = down;
     invalidate_bar(app);
 }
 
-void press_bar_button(App& app, int button) {
-    set_bar_buttons(app, Renderer::kBarNone, Renderer::kBarNone);
-    switch (button) {
-    case Renderer::kBarMin: ShowWindow(app.hwnd, SW_MINIMIZE); break;
-    case Renderer::kBarMax: ShowWindow(app.hwnd, IsZoomed(app.hwnd) ? SW_RESTORE : SW_MAXIMIZE); break;
-    case Renderer::kBarClose: PostMessageW(app.hwnd, WM_CLOSE, 0, 0); break;
+// What a part of the bar does when it is clicked.
+void press_bar_part(App& app, BarHit part) {
+    switch (part.part) {
+    case BarPart::Min:
+        set_bar_state(app, BarHit{}, BarHit{});
+        ShowWindow(app.hwnd, SW_MINIMIZE);
+        break;
+    case BarPart::Max:
+        set_bar_state(app, BarHit{}, BarHit{});
+        ShowWindow(app.hwnd, IsZoomed(app.hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+        break;
+    case BarPart::Close:
+        set_bar_state(app, BarHit{}, BarHit{});
+        PostMessageW(app.hwnd, WM_CLOSE, 0, 0);
+        break;
+    case BarPart::TabClose: close_tab(app, part.tab); break; // may close the window
+    case BarPart::New: new_tab(app); break;
+    case BarPart::Earlier:
+    case BarPart::Later: {
+        const Renderer::BarLayout l = bar_layout(app);
+        app.tab_first = app.renderer
+                            .bar_layout(static_cast<int>(app.tabs.size()),
+                                        std::max(0, l.first + (part.part == BarPart::Earlier ? -1 : 1)),
+                                        app.entry == Entry::Find)
+                            .first;
+        invalidate_bar(app);
+        break;
+    }
+    default: break;
     }
 }
 
@@ -1315,9 +1757,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     // but farterm draws and presses them itself: DefWindowProc must not see the
     // clicks, or it would paint its own old-style buttons over the bar.
     case WM_NCMOUSEMOVE: {
-        const int button = button_from_hit(wp);
-        set_bar_buttons(*app, button, app->down_button == button ? button : Renderer::kBarNone);
-        if (button != Renderer::kBarNone && !app->tracking_bar) {
+        const BarHit button = button_from_hit(wp);
+        set_bar_state(*app, button, app->down == button ? button : BarHit{});
+        if (app->scroll_hot) {
+            app->scroll_hot = false;
+            invalidate_scrollbar(*app);
+        }
+        if (button.part != BarPart::None && !app->tracking_bar) {
             TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE | TME_NONCLIENT, hwnd, 0};
             app->tracking_bar = TrackMouseEvent(&track) != FALSE;
         }
@@ -1325,27 +1771,44 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_NCMOUSELEAVE:
         app->tracking_bar = false;
-        set_bar_buttons(*app, Renderer::kBarNone, Renderer::kBarNone);
+        set_bar_state(*app, BarHit{}, BarHit{});
         return 0;
+    case WM_MOUSELEAVE: // the pointer left the client area: nothing in it is lit any more
+        app->tracking_client = false;
+        set_bar_state(*app, BarHit{}, app->down);
+        if (app->scroll_hot) {
+            app->scroll_hot = false;
+            invalidate_scrollbar(*app);
+        }
+        return 0;
+    case WM_CAPTURECHANGED: // something else took the mouse: whatever was dragged or pressed is let go
+        if (reinterpret_cast<HWND>(lp) != hwnd) {
+            app->drag_tab = -1;
+            if (app->scroll_drag) invalidate_scrollbar(*app);
+            app->scroll_drag = false;
+            set_bar_state(*app, app->hot, BarHit{});
+        }
+        break;
     case WM_NCLBUTTONDOWN:
     case WM_NCLBUTTONDBLCLK:
-        if (const int button = button_from_hit(wp); button != Renderer::kBarNone) {
-            set_bar_buttons(*app, button, button);
+        if (app->entry == Entry::Rename) end_entry(*app, true); // a click outside the name ends the typing
+        if (const BarHit button = button_from_hit(wp); button.part != BarPart::None) {
+            set_bar_state(*app, button, button);
             return 0;
         }
         break;
     case WM_NCLBUTTONUP:
-        if (const int button = button_from_hit(wp); button != Renderer::kBarNone) {
-            const bool pressed = app->down_button == button;
-            set_bar_buttons(*app, button, Renderer::kBarNone);
-            if (pressed) press_bar_button(*app, button);
+        if (const BarHit button = button_from_hit(wp); button.part != BarPart::None) {
+            const bool pressed = app->down == button;
+            set_bar_state(*app, button, BarHit{});
+            if (pressed) press_bar_part(*app, button);
             return 0;
         }
         break;
 
     case WM_GETMINMAXINFO: { // keep the bar's buttons and a few cells on screen
         auto*      info = reinterpret_cast<MINMAXINFO*>(lp);
-        const SIZE size = window_size_for(hwnd, 5 * app->renderer.button_width() + 8 * app->renderer.cell_width(),
+        const SIZE size = window_size_for(hwnd, 5 * app->renderer.button_width() + 16 * app->renderer.cell_width(),
                                           app->renderer.bar_height() + 3 * app->renderer.cell_height());
         info->ptMinTrackSize.x = size.cx;
         info->ptMinTrackSize.y = size.cy;
@@ -1390,8 +1853,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         on_key(*app, msg, wp, lp);
         return 0;
     case WM_CHAR:
-    case WM_SYSCHAR:
-        send_char(*app, static_cast<wchar_t>(wp)); // no key-down claimed it: IME text
+    case WM_SYSCHAR: // no key-down claimed it: IME text
+        if (app->entry != Entry::None)
+            entry_char(*app, static_cast<wchar_t>(wp));
+        else
+            send_char(*app, static_cast<wchar_t>(wp));
         return 0;
     case WM_DEADCHAR:
     case WM_SYSDEADCHAR:
@@ -1413,8 +1879,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MBUTTONDOWN:
     case WM_MBUTTONDBLCLK:
         if (GET_Y_LPARAM(lp) < app->renderer.top_inset()) { // middle-click on a tab closes it
-            const int hit = app->renderer.bar_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), static_cast<int>(app->tabs.size()));
-            if (hit >= 0) close_tab(*app, hit);
+            const BarHit hit = bar_hit(*app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit.tab >= 0) close_tab(*app, hit.tab);
             return 0;
         }
         forward_button(*app, 2, true, lp);
@@ -1441,8 +1907,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (GET_Y_LPARAM(lp) < app->renderer.top_inset()) {
-            if (app->renderer.bar_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), static_cast<int>(app->tabs.size())) ==
-                Renderer::kBarNew)
+            if (bar_hit(*app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)).part == BarPart::New)
                 show_profile_menu(*app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             return 0;
         }
@@ -1527,8 +1992,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     }
 
     // Size the window so the client area holds the bar and the initial grid exactly.
-    const SIZE size = window_size_for(app.hwnd, app.cfg.cols * app.renderer.cell_width(),
-                                      app.cfg.rows * app.renderer.cell_height() + app.renderer.bar_height());
+    const SIZE size = window_size_for_grid(app, app.cfg.cols, app.cfg.rows);
     SetWindowPos(app.hwnd, nullptr, 0, 0, size.cx, size.cy,
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 

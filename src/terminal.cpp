@@ -20,6 +20,99 @@ VTermColor make_color(uint32_t rgb) {
     return c;
 }
 
+uint32_t cell_width(const HistoryCell& c) {
+    return c.bg_width >> 24;
+}
+
+// How many cells of a row are left once the ones that would draw as plain
+// background anyway are dropped from its end.
+int used_cells(const VTermScreenCell* cells, int cols) {
+    int used = cols;
+    while (used > 0) {
+        const VTermScreenCell& c = cells[used - 1];
+        const bool blank = (c.chars[0] == 0 || c.chars[0] == ' ') && VTERM_COLOR_IS_DEFAULT_BG(&c.bg) &&
+                           !c.attrs.reverse && !c.attrs.underline && !c.attrs.strike;
+        if (!blank) break;
+        --used;
+    }
+    return used;
+}
+
+// Where the row that starts at `begin` ends when rows are `cols` cells wide. A
+// wide character is never cut in two, and a row always takes at least one character.
+size_t row_end(const std::vector<HistoryCell>& cells, size_t begin, int cols) {
+    size_t k = begin;
+    int    fill = 0;
+    while (k < cells.size()) {
+        const bool wide = cell_width(cells[k]) == 2 && k + 1 < cells.size() && cell_width(cells[k + 1]) == 0;
+        const int  span = wide ? 2 : 1;
+        if (fill > 0 && fill + span > cols) break;
+        fill += span;
+        k += static_cast<size_t>(span);
+    }
+    return k;
+}
+
+// Cuts rows again for a width of `cols`: rows joined by `cont` are one line.
+// Rows that need no change are moved, not copied. `anchor`, if given, is a row
+// of `in` and becomes the row of `out` that holds that row's first cell.
+template <class In, class Out>
+void rewrap_rows(In& in, int cols, Out& out, size_t* anchor) {
+    const size_t             n = in.size();
+    std::vector<HistoryCell> joined;
+    size_t                   new_anchor = 0;
+    bool                     anchored = false;
+    for (size_t i = 0; i < n;) {
+        size_t end = i + 1;
+        while (end < n && in[end].cont) ++end;
+        const bool has_anchor = anchor && *anchor >= i && *anchor < end;
+
+        if (end == i + 1 && static_cast<int>(in[i].cells.size()) <= cols) {
+            if (has_anchor) {
+                new_anchor = out.size();
+                anchored = true;
+            }
+            out.push_back(std::move(in[i]));
+            i = end;
+            continue;
+        }
+
+        joined.clear();
+        size_t anchor_cell = 0;
+        for (size_t r = i; r < end; ++r) {
+            if (has_anchor && r == *anchor) anchor_cell = joined.size();
+            joined.insert(joined.end(), in[r].cells.begin(), in[r].cells.end());
+        }
+        bool   first = true;
+        size_t begin = 0;
+        while (first || begin < joined.size()) {
+            const size_t stop = row_end(joined, begin, cols);
+            if (has_anchor && !anchored && (anchor_cell < stop || stop >= joined.size())) {
+                new_anchor = out.size();
+                anchored = true;
+            }
+            HistoryLine line;
+            line.cont = first ? in[i].cont : true;
+            line.cells.assign(joined.begin() + static_cast<std::ptrdiff_t>(begin),
+                              joined.begin() + static_cast<std::ptrdiff_t>(stop));
+            out.push_back(std::move(line));
+            begin = stop;
+            first = false;
+        }
+        i = end;
+    }
+    if (anchor) *anchor = anchored ? new_anchor : out.size();
+}
+
+// Lower case of a codepoint, for searching.
+uint32_t fold_case(uint32_t cp) {
+    if (cp < 0x80) return (cp >= 'A' && cp <= 'Z') ? cp + 32 : cp;
+    if (cp >= 0x10000) return cp;
+    // CharLower takes a single character in place of a string pointer.
+    return static_cast<uint32_t>(
+        reinterpret_cast<uintptr_t>(CharLowerW(reinterpret_cast<LPWSTR>(static_cast<uintptr_t>(cp)))) & 0xFFFF);
+}
+
 } // namespace
 
 Terminal::~Terminal() {
@@ -48,10 +141,12 @@ bool Terminal::init(int cols, int rows, const TerminalOptions& options, WriteFn 
     callbacks.damage = on_damage;
     callbacks.movecursor = on_movecursor;
     callbacks.settermprop = on_settermprop;
-    callbacks.sb_pushline = on_sb_pushline;
-    callbacks.sb_popline = on_sb_popline;
+    // The four-argument form says whether the row continues the one above it.
+    // No sb_popline: history is never pulled back onto the screen (see resize).
+    callbacks.sb_pushline4 = on_sb_pushline;
     callbacks.sb_clear = on_sb_clear;
     vterm_screen_set_callbacks(screen_, &callbacks, this);
+    vterm_screen_callbacks_has_pushline4(screen_);
     static VTermStateFallbacks fallbacks; // sequences libvterm does not know itself
     fallbacks.osc = on_osc;
     vterm_screen_set_unrecognised_fallbacks(screen_, &fallbacks, this);
@@ -76,15 +171,259 @@ void Terminal::feed(const char* data, size_t len) {
     vterm_screen_flush_damage(screen_);
 }
 
+// The console host keeps its own copy of the screen, re-wraps it for the new
+// size and sends the result, so libvterm only has to change size here (it cuts
+// rows off or adds blank ones; what it shows meanwhile is replaced at once).
+// The host has no history, though: the rows it scrolls out to make room would
+// be lost, and it never asks for one back. So the rows that will not fit are
+// moved into history here, history is cut again for the new width, and nothing
+// is ever pulled back out of it - the host fills new rows with blanks, and a
+// line taken out of history would simply be overwritten.
 void Terminal::resize(int cols, int rows) {
     if (cols == cols_ && rows == rows_) return;
+
+    // The history row at the top of the view stays at the top.
+    const bool     viewing = scroll_offset_ > 0;
+    size_t         anchor = scrollback_.size() - std::min(static_cast<size_t>(scroll_offset_), scrollback_.size());
+    const uint64_t dropped = sb_dropped_;
+
+    // libvterm forgets, and the host never knew, that the top row continues the
+    // last history row. As long as that row stays the top row, it still does.
+    const bool top_continues = !alt_screen_ && (top_cont_ || vterm_state_get_lineinfo(state_, 0)->continuation);
+    // A full-screen program draws its screen again; pieces of the old one would
+    // only litter the history.
+    const bool pushed = !alt_screen_ && !mouse_reporting() && (cols < cols_ || rows < rows_) && push_overflow(cols, rows);
+    if (!pushed && !alt_screen_) top_cont_ = top_continues;
+    anchor -= std::min(anchor, static_cast<size_t>(sb_dropped_ - dropped));
+    if (cols != cols_) {
+        rewrap_history(cols, anchor);
+        last_exact_ = true; // whatever blanks its last row once had are not coming back
+    }
+
+    sb_locked_ = true;
+    vterm_set_size(vt_, rows, cols);
+    vterm_screen_flush_damage(screen_);
+    sb_locked_ = false;
+
     cols_ = cols;
     rows_ = rows;
     damage_rows_.assign(static_cast<size_t>(rows), 0);
-    vterm_set_size(vt_, rows, cols);
-    vterm_screen_flush_damage(screen_);
-    scroll_offset_ = std::min(scroll_offset_, static_cast<int>(scrollback_.size()));
+    scroll_offset_ = viewing ? static_cast<int>(scrollback_.size() - std::min(anchor, scrollback_.size())) : 0;
     damage_all_ = true;
+}
+
+HistoryCell Terminal::history_cell(const VTermScreenCell& c) const {
+    uint32_t fg = to_rgb(c.fg);
+    uint32_t bg = to_rgb(c.bg);
+    if (c.attrs.reverse) std::swap(fg, bg);
+    if (c.attrs.conceal) fg = bg;
+
+    const bool     continuation = c.chars[0] == kWideContinuation;
+    const uint32_t width = continuation ? 0u : (c.width == 2 ? 2u : 1u);
+    HistoryCell    out;
+    out.ch = continuation ? 0 : c.chars[0];
+    out.fg_attrs = fg | (c.attrs.bold ? kAttrBold : 0) | (c.attrs.italic ? kAttrItalic : 0) |
+                   (c.attrs.underline ? kAttrUnderline : 0) | (c.attrs.strike ? kAttrStrike : 0);
+    out.bg_width = bg | (width << 24);
+    return out;
+}
+
+void Terminal::read_screen_row(int row, std::vector<VTermScreenCell>& scratch, HistoryLine& out) const {
+    scratch.resize(static_cast<size_t>(cols_));
+    for (int c = 0; c < cols_; ++c) vterm_screen_get_cell(screen_, VTermPos{row, c}, &scratch[static_cast<size_t>(c)]);
+    const int used = used_cells(scratch.data(), cols_);
+    out.cells.resize(static_cast<size_t>(used));
+    for (int c = 0; c < used; ++c) out.cells[static_cast<size_t>(c)] = history_cell(scratch[static_cast<size_t>(c)]);
+}
+
+void Terminal::history_append(HistoryLine&& line, int width, bool exact) {
+    if (line.cont && width > 0 && !scrollback_.empty() && static_cast<int>(scrollback_.back().cells.size()) < width) {
+        std::vector<HistoryCell>& prev = scrollback_.back().cells;
+        if (last_exact_) {
+            // The row above ends early because the line was cut there for another
+            // width (its rest was still on the screen). Top it up from this row;
+            // only what does not fit becomes a row of its own.
+            std::vector<HistoryCell> joined = std::move(prev);
+            joined.insert(joined.end(), line.cells.begin(), line.cells.end());
+            const size_t stop = row_end(joined, 0, width);
+            prev.assign(joined.begin(), joined.begin() + static_cast<std::ptrdiff_t>(stop));
+            if (stop == joined.size()) return;
+            line.cells.assign(joined.begin() + static_cast<std::ptrdiff_t>(stop), joined.end());
+            exact = true;
+        } else {
+            // The row above was stored without its trailing blanks. Now that it
+            // turns out to wrap into this one, they are part of the line again -
+            // unless it ended one cell early because a wide character did not fit.
+            const bool wide_wrapped = static_cast<int>(prev.size()) == width - 1 && !line.cells.empty() &&
+                                      cell_width(line.cells[0]) == 2;
+            if (!wide_wrapped) prev.resize(static_cast<size_t>(width), HistoryCell{U' ', default_fg_, default_bg_ | (1u << 24)});
+        }
+    }
+    last_exact_ = exact;
+    scrollback_.push_back(std::move(line));
+    if (scrollback_.size() > max_scrollback_) {
+        scrollback_.pop_front();
+        ++sb_dropped_;
+    } else if (scroll_offset_ > 0) {
+        ++scroll_offset_; // keep the lines the user is reading in place
+    }
+}
+
+// Moves into history the rows that a screen of new_cols x new_rows has no room
+// for, the way the console host drops them: the text is wrapped at the new
+// width and whatever then sticks out above the top is cut off.
+bool Terminal::push_overflow(int new_cols, int new_rows) {
+    if (max_scrollback_ == 0) return false;
+
+    // The rows in use: down to the cursor or the last row with something on it.
+    std::vector<VTermScreenCell> scratch;
+    std::vector<HistoryLine>     rows(static_cast<size_t>(rows_));
+    int                          last = std::clamp(cursor_.row, 0, rows_ - 1);
+    for (int r = 0; r < rows_; ++r) {
+        HistoryLine& line = rows[static_cast<size_t>(r)];
+        read_screen_row(r, scratch, line);
+        line.cont = r > 0 && vterm_state_get_lineinfo(state_, r)->continuation;
+        if (!line.cells.empty()) last = std::max(last, r);
+    }
+    rows.resize(static_cast<size_t>(last) + 1);
+    // A row that wraps is full width, blanks included (or one short, before a wide character).
+    for (size_t r = 0; r + 1 < rows.size(); ++r) {
+        std::vector<HistoryCell>& cells = rows[r].cells;
+        const HistoryLine&        next = rows[r + 1];
+        if (!next.cont || static_cast<int>(cells.size()) >= cols_) continue;
+        if (static_cast<int>(cells.size()) == cols_ - 1 && !next.cells.empty() && cell_width(next.cells[0]) == 2) continue;
+        cells.resize(static_cast<size_t>(cols_), HistoryCell{U' ', default_fg_, default_bg_ | (1u << 24)});
+    }
+    const bool joins_history = top_cont_ || vterm_state_get_lineinfo(state_, 0)->continuation;
+
+    std::vector<HistoryLine> cut;
+    if (new_cols != cols_) {
+        rewrap_rows(rows, new_cols, cut, nullptr);
+        rows.swap(cut);
+    }
+    const int overflow = static_cast<int>(rows.size()) - new_rows;
+    if (overflow <= 0) return false;
+    rows[0].cont = joins_history;
+    top_cont_ = static_cast<size_t>(overflow) < rows.size() && rows[static_cast<size_t>(overflow)].cont;
+    // The first row may top up a history row cut at the old width; the rest are
+    // already cut for the new one. Each holds all of its cells.
+    for (int r = 0; r < overflow; ++r) history_append(std::move(rows[static_cast<size_t>(r)]), r == 0 ? cols_ : 0, true);
+    return true;
+}
+
+void Terminal::rewrap_history(int cols, size_t& anchor) {
+    bool needed = false;
+    for (const HistoryLine& line : scrollback_)
+        if (line.cont || static_cast<int>(line.cells.size()) > cols) {
+            needed = true;
+            break;
+        }
+    if (!needed) return;
+
+    std::deque<HistoryLine> out;
+    rewrap_rows(scrollback_, cols, out, &anchor);
+    scrollback_.swap(out);
+    while (scrollback_.size() > max_scrollback_) {
+        scrollback_.pop_front();
+        ++sb_dropped_;
+        if (anchor > 0) --anchor;
+    }
+}
+
+bool Terminal::row_continues(int total_row) const {
+    const int history = history_size();
+    if (total_row < history) return scrollback_[static_cast<size_t>(total_row)].cont;
+    if (total_row == history && top_cont_) return true;
+    return vterm_state_get_lineinfo(state_, total_row - history)->continuation != 0;
+}
+
+bool Terminal::wraps_to_next(int view_row) const {
+    const int next = view_row - scroll_offset_ + history_size() + 1;
+    return next > 0 && next < total_rows() && row_continues(next);
+}
+
+int Terminal::wrapped_cells(int view_row) const {
+    const int row = view_row - scroll_offset_ + history_size();
+    if (row < 0 || row >= history_size()) return cols_;
+    return static_cast<int>(scrollback_[static_cast<size_t>(row)].cells.size());
+}
+
+// The characters of a row, lower-cased, each with the place it came from.
+void Terminal::row_text(int total_row, std::vector<uint32_t>& text, std::vector<int>& rows,
+                        std::vector<int>& cols) const {
+    const int history = history_size();
+    if (total_row < history) {
+        const std::vector<HistoryCell>& cells = scrollback_[static_cast<size_t>(total_row)].cells;
+        for (size_t c = 0; c < cells.size(); ++c) {
+            if (cell_width(cells[c]) == 0) continue;
+            text.push_back(fold_case(cells[c].ch ? cells[c].ch : U' '));
+            rows.push_back(total_row);
+            cols.push_back(static_cast<int>(c));
+        }
+        return;
+    }
+    for (int c = 0; c < cols_; ++c) {
+        VTermScreenCell cell;
+        vterm_screen_get_cell(screen_, VTermPos{total_row - history, c}, &cell);
+        if (cell.chars[0] == kWideContinuation) continue;
+        text.push_back(fold_case(cell.chars[0] ? cell.chars[0] : U' '));
+        rows.push_back(total_row);
+        cols.push_back(c);
+    }
+}
+
+bool Terminal::find(const std::u32string& needle, int from_row, int from_col, bool backward, TextMatch& out) const {
+    const int total = total_rows();
+    if (needle.empty() || total <= 0) return false;
+    std::vector<uint32_t> want;
+    for (const char32_t cp : needle) want.push_back(fold_case(static_cast<uint32_t>(cp)));
+    const size_t n = want.size();
+
+    // The first line looked at is the one the position is in, and only there
+    // does the position limit what counts.
+    bool limited = from_row >= 0 && from_row < total;
+    int  first = std::clamp(from_row, 0, total - 1);
+    while (first > 0 && row_continues(first)) --first;
+
+    std::vector<uint32_t> text;
+    std::vector<int>      rows, cols;
+    for (;;) {
+        int last = first;
+        while (last + 1 < total && row_continues(last + 1)) ++last;
+        text.clear();
+        rows.clear();
+        cols.clear();
+        for (int r = first; r <= last; ++r) row_text(r, text, rows, cols);
+
+        const auto allowed = [&](size_t i) {
+            if (!limited) return true;
+            if (backward) return rows[i] < from_row || (rows[i] == from_row && cols[i] < from_col);
+            return rows[i] > from_row || (rows[i] == from_row && cols[i] > from_col);
+        };
+        const auto matches = [&](size_t i) {
+            for (size_t k = 0; k < n; ++k)
+                if (text[i + k] != want[k]) return false;
+            return true;
+        };
+        if (text.size() >= n) {
+            const size_t starts = text.size() - n + 1;
+            for (size_t step = 0; step < starts; ++step) {
+                const size_t i = backward ? starts - 1 - step : step;
+                if (!allowed(i) || !matches(i)) continue;
+                out = TextMatch{rows[i], cols[i], rows[i + n - 1], cols[i + n - 1]};
+                return true;
+            }
+        }
+        limited = false;
+        if (backward) {
+            if (first == 0) return false;
+            --first;
+            while (first > 0 && row_continues(first)) --first;
+        } else {
+            first = last + 1;
+            if (first >= total) return false;
+        }
+    }
 }
 
 uint32_t Terminal::to_rgb(VTermColor c) const {
@@ -103,9 +442,9 @@ void Terminal::get_cell(int view_row, int col, CellView& out) const {
         // History line.
         const int index = static_cast<int>(scrollback_.size()) + row;
         if (index < 0) return;
-        const SbLine& line = scrollback_[static_cast<size_t>(index)];
+        const std::vector<HistoryCell>& line = scrollback_[static_cast<size_t>(index)].cells;
         if (col >= static_cast<int>(line.size())) return;
-        const SbCell& c = line[static_cast<size_t>(col)];
+        const HistoryCell& c = line[static_cast<size_t>(col)];
         out.chars[0] = c.ch;
         out.chars[1] = 0;
         out.fg = c.fg_attrs & 0xFFFFFF;
@@ -144,6 +483,10 @@ void Terminal::scroll_lines(int lines) {
         scroll_offset_ = next;
         damage_all_ = true;
     }
+}
+
+void Terminal::scroll_to(int offset) {
+    scroll_lines(offset - scroll_offset_);
 }
 
 void Terminal::scroll_to_bottom() {
@@ -333,74 +676,17 @@ int Terminal::on_settermprop(VTermProp prop, VTermValue* val, void* user) {
     return 1;
 }
 
-int Terminal::on_sb_pushline(int cols, const VTermScreenCell* cells, void* user) {
+int Terminal::on_sb_pushline(int cols, const VTermScreenCell* cells, bool continuation, void* user) {
     auto* self = static_cast<Terminal*>(user);
+    if (self->sb_locked_) return 1;
 
-    // Drop trailing cells that would render as plain background anyway.
-    int used = cols;
-    while (used > 0) {
-        const VTermScreenCell& c = cells[used - 1];
-        const bool blank = (c.chars[0] == 0 || c.chars[0] == ' ') && VTERM_COLOR_IS_DEFAULT_BG(&c.bg) &&
-                           !c.attrs.reverse && !c.attrs.underline && !c.attrs.strike;
-        if (!blank) break;
-        --used;
-    }
-
-    SbLine line(static_cast<size_t>(used));
-    for (int i = 0; i < used; ++i) {
-        const VTermScreenCell& c = cells[i];
-        uint32_t fg = self->to_rgb(c.fg);
-        uint32_t bg = self->to_rgb(c.bg);
-        if (c.attrs.reverse) std::swap(fg, bg);
-        if (c.attrs.conceal) fg = bg;
-
-        SbCell& out = line[static_cast<size_t>(i)];
-        const bool continuation = c.chars[0] == kWideContinuation;
-        out.ch = continuation ? 0 : c.chars[0];
-        out.fg_attrs = fg | (c.attrs.bold ? kAttrBold : 0) | (c.attrs.italic ? kAttrItalic : 0) |
-                       (c.attrs.underline ? kAttrUnderline : 0) | (c.attrs.strike ? kAttrStrike : 0);
-        const uint32_t width = continuation ? 0u : (c.width == 2 ? 2u : 1u);
-        out.bg_width = bg | (width << 24);
-    }
-
-    self->scrollback_.push_back(std::move(line));
-    if (self->scrollback_.size() > self->max_scrollback_) {
-        self->scrollback_.pop_front();
-    } else if (self->scroll_offset_ > 0) {
-        ++self->scroll_offset_; // keep the lines the user is reading in place
-    }
-    return 1;
-}
-
-int Terminal::on_sb_popline(int cols, VTermScreenCell* cells, void* user) {
-    auto* self = static_cast<Terminal*>(user);
-    if (self->scrollback_.empty()) return 0;
-
-    const SbLine line = std::move(self->scrollback_.back());
-    self->scrollback_.pop_back();
-    if (self->scroll_offset_ > 0) --self->scroll_offset_;
-
-    const VTermColor default_fg = make_color(self->default_fg_);
-    const VTermColor default_bg = make_color(self->default_bg_);
-    for (int i = 0; i < cols; ++i) {
-        VTermScreenCell& out = cells[i];
-        std::memset(&out, 0, sizeof(out));
-        out.width = 1; // libvterm advances by width, so it must never be 0
-        out.fg = default_fg;
-        out.bg = default_bg;
-        if (i >= static_cast<int>(line.size())) continue;
-
-        const SbCell& c = line[static_cast<size_t>(i)];
-        const uint32_t width = c.bg_width >> 24;
-        out.chars[0] = width == 0 ? 0 : c.ch;
-        out.width = width == 2 ? 2 : 1;
-        out.attrs.bold = (c.fg_attrs & kAttrBold) != 0;
-        out.attrs.italic = (c.fg_attrs & kAttrItalic) != 0;
-        out.attrs.underline = (c.fg_attrs & kAttrUnderline) ? 1 : 0;
-        out.attrs.strike = (c.fg_attrs & kAttrStrike) != 0;
-        out.fg = make_color(c.fg_attrs & 0xFFFFFF);
-        out.bg = make_color(c.bg_width & 0xFFFFFF);
-    }
+    HistoryLine line;
+    line.cont = continuation || self->top_cont_; // rows leave from the top: this is the top row
+    self->top_cont_ = false;
+    const int used = used_cells(cells, cols);
+    line.cells.resize(static_cast<size_t>(used));
+    for (int i = 0; i < used; ++i) line.cells[static_cast<size_t>(i)] = self->history_cell(cells[i]);
+    self->history_append(std::move(line), cols, false);
     return 1;
 }
 
@@ -408,6 +694,8 @@ int Terminal::on_sb_clear(void* user) {
     auto* self = static_cast<Terminal*>(user);
     self->scrollback_.clear();
     self->scroll_offset_ = 0;
+    self->last_exact_ = true;
+    self->top_cont_ = false;
     self->damage_all_ = true;
     return 1;
 }

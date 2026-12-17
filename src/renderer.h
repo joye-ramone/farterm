@@ -25,6 +25,32 @@ struct OverlayView {
     uint64_t       pixels_id = 0;    // changes whenever the pixels do
 };
 
+// A part of the title bar.
+enum class BarPart { None, Tab, TabClose, New, Earlier, Later, Find, Min, Max, Close };
+
+struct BarHit {
+    BarPart part = BarPart::None; // None = bare bar: the window is dragged by it
+    int     tab = -1;             // for Tab and TabClose
+    bool    operator==(const BarHit&) const = default;
+};
+
+// What the title bar shows: the tabs on the left (each with a cross to close
+// it), arrows when they do not all fit, the "+", the search box while a search
+// is on, and the window buttons on the right.
+struct BarState {
+    const std::vector<std::wstring>* tabs = nullptr;
+    int                 active = 0;
+    int                 first = 0;       // first tab shown when they do not all fit
+    BarHit              hot;             // the part under the pointer...
+    bool                pressed = false; // ...and whether it is being pressed
+    int                 edit_tab = -1;   // the tab whose name is being typed, with what was typed so far
+    const std::wstring* edit_text = nullptr;
+    bool                find = false;    // the search box, with the text looked for
+    const std::wstring* find_text = nullptr;
+    bool                find_failed = false;
+    bool                maximized = false; // the middle window button shows "restore"
+};
+
 // Everything about one frame that is not the terminal's own state.
 struct FrameInfo {
     bool               focused = false;
@@ -41,14 +67,22 @@ struct FrameInfo {
     int  sel_row1 = 0;
     int  sel_col1 = 0;
 
-    // Title bar: the tabs on the left, the window buttons on the right. Drawn in
-    // full frames, and on its own when `draw_bar` is set.
-    const std::vector<std::wstring>* tabs = nullptr;
-    int                              active_tab = 0;
-    bool                             draw_bar = false;
-    bool                             maximized = false;   // the middle button shows "restore"
-    int                              hot_button = -1;     // Renderer::kBar* under the pointer, else kBarNone
-    bool                             button_down = false; // ...and it is being pressed
+    // Found text, marked in its own colour: cells (row0, col0) .. (row1, col1) of the window.
+    bool match = false;
+    int  match_row0 = 0;
+    int  match_col0 = 0;
+    int  match_row1 = 0;
+    int  match_col1 = 0;
+
+    // Scrollbar: lines of history above the screen (0 = no thumb) and how far
+    // back the view is.
+    int  history = 0;
+    int  scroll_offset = 0;
+    bool scroll_hot = false; // the pointer is on it
+
+    // Title bar. Drawn in full frames, and on its own when `draw_bar` is set.
+    BarState bar;
+    bool     draw_bar = false;
 };
 
 // Direct2D / DirectWrite cell-grid renderer bound to one HWND.
@@ -70,13 +104,31 @@ public:
     int  top_inset() const { return top_inset_; }
     int  bar_height() const;
     int  button_width() const; // one window button
-    static constexpr int kBarNone = -1;  // bare bar: the window is dragged by it
-    static constexpr int kBarNew = -2;   // the "+"
-    static constexpr int kBarMin = -3;
-    static constexpr int kBarMax = -4;
-    static constexpr int kBarClose = -5;
-    // What a point of the bar is on: a tab index (>= 0) or one of the kBar* values.
-    int  bar_at(int x, int y, int tab_count) const;
+    // Where things are in the bar, for `count` tabs.
+    struct BarLayout {
+        int  tab_w = 0;        // width of one tab
+        int  first = 0;        // first tab shown
+        int  shown = 0;        // number of tabs shown
+        int  tabs_end = 0;     // x just past the last tab
+        bool overflow = false; // not all tabs fit: two arrows follow the tabs
+        int  side = 0;         // width of an arrow and of the "+"
+        int  new_x = 0;        // the "+"
+        int  find_x = 0;       // the search box
+        int  find_w = 0;
+        int  buttons_x = 0;    // the three window buttons
+    };
+    BarLayout bar_layout(int count, int first, bool find) const;
+    // What a point of the client area is on, if it is in the bar.
+    BarHit bar_at(int x, int y, int count, int first, bool find) const;
+
+    // The scrollbar is a strip at the right edge, beside the grid.
+    int  scrollbar_width() const;
+    bool in_scrollbar(int x, int y) const;
+    // The thumb for `history` lines above a screen of `rows`, viewed `offset`
+    // lines back. Height 0: there is nothing to scroll.
+    void scroll_thumb(int history, int rows, int offset, int& top, int& height) const;
+    // The offset that puts the top of the thumb at `thumb_top`.
+    int  scroll_offset_at(int thumb_top, int history, int rows) const;
 
     // Timing of the last paint, for the FARTERM_PERF log. With `timed` on, the
     // drawing is flushed to the GPU before presenting so the two can be told apart.
@@ -103,8 +155,10 @@ private:
     void   draw_row(const Terminal& term, int cols, float ox, float y);
     void   draw_fallback(const CellView& cell, float x, float y, int face);
     void   draw_overlay(const Terminal& term, const OverlayView& overlay, POINT origin, const uint8_t* only_rows);
-    void   draw_bar(const FrameInfo& frame);
-    int    tab_width(int count) const;
+    void   draw_bar(const BarState& bar, bool focused);
+    void   draw_entry(const std::wstring& text, float x, float y, float w, float h, uint32_t rgb);
+    void   draw_scrollbar(const Terminal& term, const FrameInfo& frame);
+    void   close_box(const BarLayout& l, int slot, int& x, int& y, int& size) const;
 
     HWND hwnd_ = nullptr;
     Microsoft::WRL::ComPtr<ID2D1Factory>          d2d_;
@@ -121,6 +175,8 @@ private:
     // Index = bold | italic << 1.
     Microsoft::WRL::ComPtr<IDWriteFontFace>   faces_[4];
     Microsoft::WRL::ComPtr<IDWriteTextFormat> formats_[4]; // font-fallback path
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> bar_format_; // title bar text: the same family, smaller
+    int                                       bar_cell_w_ = 7; // advance of one character in it
     std::vector<UINT16>                       glyph_cache_[4]; // BMP codepoint -> glyph index
     UINT16                                    space_glyph_[4] = {};
 

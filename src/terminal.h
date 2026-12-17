@@ -46,8 +46,36 @@ struct TerminalOptions {
     int      scrollback = 10000; // lines of history
 };
 
+// One stored cell of history: 12 bytes. Trailing blanks of a line are not stored at all.
+struct HistoryCell {
+    uint32_t ch;       // first codepoint only (combining marks are dropped in history)
+    uint32_t fg_attrs; // fg RGB in the low 24 bits, attribute bits above
+    uint32_t bg_width; // bg RGB in the low 24 bits, width above (0 = right half of a wide cell)
+};
+
+// One row of history. `cont` marks a row that continues the row above it: the
+// text wrapped there, so the two are one line and are cut again at a new width.
+struct HistoryLine {
+    std::vector<HistoryCell> cells;
+    bool                     cont = false;
+};
+
+// A piece of text found by Terminal::find. Rows count from the oldest history
+// line; both ends are inclusive.
+struct TextMatch {
+    int row0 = 0;
+    int col0 = 0;
+    int row1 = 0;
+    int col1 = 0;
+};
+
 // Terminal state: libvterm screen + our own compact scrollback and view offset.
 // Single-threaded; everything runs on the UI thread.
+//
+// Resizing: under ConPTY the console host re-wraps the visible screen itself and
+// sends it again, so the screen is left to it. What it cannot know about is the
+// history above the screen - that is re-wrapped here, and the rows the narrower
+// or shorter screen has no room for are moved into history first.
 class Terminal {
 public:
     using WriteFn = void (*)(const char* data, size_t len, void* user);
@@ -80,8 +108,27 @@ public:
 
     // Scrollback view. Positive `lines` moves back in history.
     void scroll_lines(int lines);
+    void scroll_to(int offset); // lines back from the live screen
     void scroll_to_bottom();
     int  scroll_offset() const { return scroll_offset_; }
+    int  history_size() const { return static_cast<int>(scrollback_.size()); }
+    // History and screen as one run of rows, the oldest history line being row 0.
+    int  total_rows() const { return history_size() + rows_; }
+    int  view_row_of(int total_row) const { return total_row - history_size() + scroll_offset_; }
+    // How many history lines have been dropped at the old end so far. A row's
+    // number plus this is a name for it that survives the dropping.
+    uint64_t history_dropped() const { return sb_dropped_; }
+    // True if the text of this window row runs on into the next row, and how
+    // many cells of the row then belong to the line.
+    bool wraps_to_next(int view_row) const;
+    int  wrapped_cells(int view_row) const;
+
+    // Looks for `needle` (letter case ignored) through history and screen,
+    // towards older text if `backward`. Only matches that start strictly before
+    // (after, going forward) the given position count; a position outside the
+    // rows means "from the very end" / "from the very start". Text that wraps
+    // over several rows is searched as one line.
+    bool find(const std::u32string& needle, int from_row, int from_col, bool backward, TextMatch& out) const;
 
     // True while the application asked for mouse reports (Far always does).
     bool mouse_reporting() const { return mouse_mode_ != VTERM_PROP_MOUSE_NONE; }
@@ -100,19 +147,10 @@ public:
     bool take_image_command(ImageCommand& out);
 
 private:
-    // 12 bytes per stored cell; trailing blanks of a line are not stored at all.
-    struct SbCell {
-        uint32_t ch;       // first codepoint only (combining marks are dropped in history)
-        uint32_t fg_attrs; // fg RGB in the low 24 bits, attribute bits above
-        uint32_t bg_width; // bg RGB in the low 24 bits, width above
-    };
-    using SbLine = std::vector<SbCell>;
-
     static int  on_damage(VTermRect rect, void* user);
     static int  on_movecursor(VTermPos pos, VTermPos oldpos, int visible, void* user);
     static int  on_settermprop(VTermProp prop, VTermValue* val, void* user);
-    static int  on_sb_pushline(int cols, const VTermScreenCell* cells, void* user);
-    static int  on_sb_popline(int cols, VTermScreenCell* cells, void* user);
+    static int  on_sb_pushline(int cols, const VTermScreenCell* cells, bool continuation, void* user);
     static int  on_sb_clear(void* user);
     static void on_output(const char* s, size_t len, void* user);
     static int  on_osc(int command, VTermStringFragment frag, void* user);
@@ -120,6 +158,17 @@ private:
     uint32_t to_rgb(VTermColor c) const;
     void     damage_rows(int first, int end); // screen rows [first, end)
     void     parse_image_osc();
+
+    HistoryCell history_cell(const VTermScreenCell& c) const;
+    // The cells of a screen row up to the last one that is not plain background.
+    void        read_screen_row(int row, std::vector<VTermScreenCell>& scratch, HistoryLine& out) const;
+    // Appends a row to history. `width` is the screen's width; `exact` says the
+    // row holds all of its cells (it is not a screen row with its blanks cut off).
+    void        history_append(HistoryLine&& line, int width, bool exact);
+    bool        push_overflow(int new_cols, int new_rows);
+    void        rewrap_history(int cols, size_t& anchor);
+    bool        row_continues(int total_row) const; // continues the row above it
+    void        row_text(int total_row, std::vector<uint32_t>& text, std::vector<int>& rows, std::vector<int>& cols) const;
 
     VTerm*       vt_ = nullptr;
     VTermScreen* screen_ = nullptr;
@@ -139,9 +188,18 @@ private:
     int         mouse_mode_ = VTERM_PROP_MOUSE_NONE;
     bool        alt_screen_ = false;
 
-    std::deque<SbLine> scrollback_;
-    size_t             max_scrollback_ = 10000;
-    int                scroll_offset_ = 0; // 0 = live screen; N = N lines back
+    std::deque<HistoryLine> scrollback_;
+    size_t                  max_scrollback_ = 10000;
+    int                     scroll_offset_ = 0; // 0 = live screen; N = N lines back
+    uint64_t                sb_dropped_ = 0;
+    bool                    sb_locked_ = false;  // resizing: libvterm must not add rows to history
+    // Whether the newest history row holds all of its cells. A row that came
+    // off the screen had its trailing blanks cut off; a row cut here did not.
+    bool                    last_exact_ = true;
+    // The top screen row continues the last history row. Known from a resize of
+    // our own that cut a wrapped line there; the console host, which then sends
+    // the screen again, starts that row as if it were a new line.
+    bool                    top_cont_ = false;
 
     std::string  title_utf8_;
     std::wstring title_;
