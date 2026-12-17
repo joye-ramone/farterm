@@ -74,6 +74,23 @@ The Far plugin is built as well if the Far plugin SDK header `plugin.hpp` is
 found. Point the `FARSDK` environment variable at the folder that holds it; the
 result is `out\FarTermQView\FarTermQView.dll`.
 
+### Builds and releases on GitHub
+
+Every push to `main` is built by the workflow in `.github/workflows/build.yml`;
+the result can be downloaded from the run as the `farterm-windows-x64`
+artifact. Pushing a tag that starts with `v` publishes a release with the same
+files as `farterm-windows-x64.zip`:
+
+```bat
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The zip holds `farterm.exe`, `farterm.example.ini`, the `FarTermQView` plugin
+folder, the Far patch, this file and the licence. The plugin is compiled
+against the Far build named in the workflow (`FAR_SDK_REF`) and needs that
+build of Far or a newer one.
+
 ## Running
 
 ```bat

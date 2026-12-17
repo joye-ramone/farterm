@@ -1,0 +1,80 @@
+name: Build farterm (Windows x64)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  # The Far Manager build whose plugin header the Quick View plugin is compiled
+  # against. The plugin then asks for this Far build or a newer one.
+  FAR_SDK_REF: ci/v3.0.6765.5077
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch the Far plugin header
+        uses: actions/checkout@v4
+        with:
+          repository: FarGroup/FarManager
+          ref: ${{ env.FAR_SDK_REF }}
+          path: far-sdk
+          sparse-checkout: plugins/common/unicode
+          sparse-checkout-cone-mode: false
+
+      - name: Setup MSVC x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure (CMake + Ninja + Clang)
+        shell: cmd
+        env:
+          FARSDK: ${{ github.workspace }}\far-sdk\plugins\common\unicode
+        run: |
+          cmake -S . -B build -G Ninja ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DCMAKE_C_COMPILER="%llvmX64%\clang-cl.exe" ^
+            -DCMAKE_CXX_COMPILER="%llvmX64%\clang-cl.exe" ^
+            -DCMAKE_LINKER="%llvmX64%\lld-link.exe"
+
+      - name: Build farterm and the Far plugin
+        shell: cmd
+        run: cmake --build build
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          $dir = 'farterm-windows-x64'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item out/farterm.exe, farterm.example.ini, README.md, LICENSE $dir
+          Copy-Item out/FarTermQView $dir -Recurse
+          Copy-Item far-patch $dir -Recurse
+          Compress-Archive -Path "$dir/*" -DestinationPath farterm-windows-x64.zip -Force
+          Get-ChildItem $dir -Recurse -File | ForEach-Object { '{0,9:N0}  {1}' -f $_.Length, $_.FullName.Substring((Resolve-Path $dir).Path.Length + 1) }
+
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: farterm-windows-x64
+          path: farterm-windows-x64/
+
+      - name: Publish GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release create $tag farterm-windows-x64.zip out/farterm.exe `
+            --title "farterm $tag" `
+            --generate-notes
