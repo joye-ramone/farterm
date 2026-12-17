@@ -281,4 +281,9 @@ summary of draw and key-to-frame times there when the window closes.
   cannot be: the console host passes the two brackets on ahead of the text they
   enclose.
 - A line that wrapped exactly at two spaces is taken for two lines when copied.
-- No licence has been chosen for farterm's own code yet.
+
+## Licence
+
+farterm is under the MIT licence; see [LICENSE](LICENSE). The bundled libvterm
+has its own, also MIT, in `third_party/libvterm/LICENSE`. The patch in
+`far-patch/` is a change to Far Manager's source and falls under Far's licence.
