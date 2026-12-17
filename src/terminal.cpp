@@ -7,6 +7,9 @@
 
 namespace {
 
+// How long after the program's word the screen is still looked at for output
+// that lost its colours (see Terminal::keep_screen).
+constexpr uint64_t kRestoreMs = 1000;
 constexpr uint32_t kWideContinuation = static_cast<uint32_t>(-1); // libvterm's marker for the right half
 constexpr size_t   kMaxTitleBytes = 4096;                         // what is kept of a window title
 
@@ -168,8 +171,309 @@ bool Terminal::init(int cols, int rows, const TerminalOptions& options, WriteFn 
 }
 
 void Terminal::feed(const char* data, size_t len) {
-    vterm_input_write(vt_, data, len);
+    size_t begin = 0;
+    if (restores_ && !kept_.empty()) {
+        // Colours are put back at the very moment the program lets go of the
+        // mouse ("CSI ? ... l"), before what follows scrolls the screen: the
+        // output is cut after every such sequence.
+        for (size_t i = 0; i < len; ++i) {
+            const char b = data[i];
+            bool       cut = false;
+            switch (scan_) {
+            case 0: scan_ = b == 0x1b ? 1 : 0; break;
+            case 1: scan_ = b == '[' ? 2 : (b == 0x1b ? 1 : 0); break;
+            case 2: scan_ = b == '?' ? 3 : (b == 0x1b ? 1 : 0); break;
+            default:
+                if ((b >= '0' && b <= '9') || b == ';') break;
+                cut = b == 'l';
+                scan_ = b == 0x1b ? 1 : 0;
+                break;
+            }
+            if (!cut) continue;
+            vterm_input_write(vt_, data + begin, i + 1 - begin);
+            begin = i + 1;
+            settle_kept();
+        }
+    } else {
+        scan_ = 0;
+    }
+    if (begin < len) vterm_input_write(vt_, data + begin, len - begin);
     vterm_screen_flush_damage(screen_);
+    settle_kept();
+}
+
+namespace {
+
+// One of the sixteen colours or the default one: all a program can get back
+// from the console.
+bool plain_color(const VTermColor& c) {
+    if (VTERM_COLOR_IS_DEFAULT_FG(&c) || VTERM_COLOR_IS_DEFAULT_BG(&c)) return true;
+    return VTERM_COLOR_IS_INDEXED(&c) && c.indexed.idx < 16;
+}
+
+bool blank_cell(const VTermScreenCell& c) { return c.chars[0] == 0 || (c.chars[0] == ' ' && c.chars[1] == 0); }
+
+bool same_glyph(const VTermScreenCell& a, const VTermScreenCell& b) {
+    if (blank_cell(a) || blank_cell(b)) return blank_cell(a) && blank_cell(b);
+    if (a.width != b.width) return false;
+    for (int i = 0; i < VTERM_MAX_CHARS_PER_CELL; ++i) {
+        if (a.chars[i] != b.chars[i]) return false;
+        if (a.chars[i] == 0) break;
+    }
+    return true;
+}
+
+// Which colour of the sixteen the console gave for a colour of the output, as
+// seen on text that came back.
+using ColorMap = std::vector<std::pair<VTermColor, VTermColor>>;
+
+bool mapped(const ColorMap& map, const VTermColor& from, const VTermColor& to) {
+    for (const auto& entry : map)
+        if (vterm_color_is_equal(&entry.first, &from)) return vterm_color_is_equal(&entry.second, &to) != 0;
+    return false;
+}
+
+// A row of the screen against the same row of the kept screen: which of its
+// cells hold what they held then and lost their colours on the way (`lost`, a
+// flag per cell). False if there is none, or the row is something else now.
+//
+// What must never happen is that a cell the program drew for itself - a
+// dialog, a panel - is taken for output and painted in the output's colours.
+// So the row has to read the same as it did, but for a few cells (a clock in
+// the corner); a cell with a character in it has to hold the same character;
+// and an empty cell counts only if the row is the old row to the letter, or
+// its colour is known to come back as the colour the cell has now.
+bool lost_cells(const VTermScreenCell* now, const VTermScreenCell* kept, int cols, ColorMap& map, std::vector<uint8_t>& lost) {
+    constexpr int kForeign = 12; // a row with more cells than this changed is the output no longer...
+    constexpr int kBeside = 4;   // ...unless a box lies over it and this much of its text reads on beside the box
+    constexpr int kShadow = 2;   // the cells right of a box are its shadow
+    lost.assign(static_cast<size_t>(cols), 0);
+    int differ = 0, first = cols, last = -1;
+    for (int c = 0; c < cols; ++c) {
+        if (same_glyph(now[c], kept[c])) continue;
+        ++differ;
+        first = std::min(first, c);
+        last = c;
+    }
+    // A menu or half of the panels over part of the row: what is seen beside
+    // it is still the output, the box and its shadow are the program's.
+    const bool boxed = differ > kForeign;
+    const auto beside = [&](int c) { return !boxed || c < first || c > last + kShadow; };
+    int text = 0;
+    for (int c = 0; c < cols; ++c)
+        if (beside(c) && !blank_cell(kept[c]) && same_glyph(now[c], kept[c])) ++text;
+    if (text < (boxed ? kBeside : 1)) return false;
+
+    bool any = false;
+    for (int c = 0; c < cols; ++c) { // text first: it says what became of the colours
+        const VTermScreenCell& n = now[c];
+        const VTermScreenCell& k = kept[c];
+        if (!beside(c) || blank_cell(k) || k.chars[0] == kWideContinuation || !same_glyph(n, k)) continue;
+        if (!plain_color(n.fg) || !plain_color(n.bg) || (plain_color(k.fg) && plain_color(k.bg))) continue;
+        lost[static_cast<size_t>(c)] = 1;
+        any = true;
+        if (plain_color(k.bg) || map.size() >= 64) continue;
+        bool known = false;
+        for (const auto& entry : map) known = known || vterm_color_is_equal(&entry.first, &k.bg);
+        if (!known) map.emplace_back(k.bg, n.bg);
+    }
+    for (int c = 0; c < cols; ++c) {
+        const VTermScreenCell& n = now[c];
+        const VTermScreenCell& k = kept[c];
+        if (!beside(c) || !blank_cell(k) || !blank_cell(n) || plain_color(k.bg) || !plain_color(n.fg) || !plain_color(n.bg)) continue;
+        if (differ != 0 && !mapped(map, k.bg, n.bg)) continue;
+        lost[static_cast<size_t>(c)] = 1;
+        any = true;
+    }
+    return any;
+}
+
+void append_number(std::string& out, unsigned value) {
+    char   digits[12];
+    size_t n = 0;
+    do { digits[n++] = static_cast<char>('0' + value % 10); value /= 10; } while (value);
+    while (n) out += digits[--n];
+}
+
+void append_utf8(std::string& out, uint32_t cp) {
+    if (cp < 0x80) {
+        out += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        out += static_cast<char>(0xC0 | (cp >> 6));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (cp >> 18));
+        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+}
+
+void append_color(std::string& out, const VTermColor& c, bool fg) {
+    if (VTERM_COLOR_IS_DEFAULT_FG(&c) || VTERM_COLOR_IS_DEFAULT_BG(&c)) return; // the reset before it did that
+    out += ';';
+    if (VTERM_COLOR_IS_INDEXED(&c)) {
+        if (c.indexed.idx < 16) {
+            append_number(out, (c.indexed.idx < 8 ? (fg ? 30u : 40u) : (fg ? 82u : 92u)) + c.indexed.idx);
+        } else {
+            out += fg ? "38;5;" : "48;5;";
+            append_number(out, c.indexed.idx);
+        }
+        return;
+    }
+    out += fg ? "38;2;" : "48;2;";
+    append_number(out, c.rgb.red);
+    out += ';';
+    append_number(out, c.rgb.green);
+    out += ';';
+    append_number(out, c.rgb.blue);
+}
+
+// The sequence that makes the pen what the cell was written with.
+void append_pen(std::string& out, const VTermScreenCellAttrs& a, const VTermColor& fg, const VTermColor& bg) {
+    out += "\x1b[0";
+    if (a.bold) out += ";1";
+    if (a.italic) out += ";3";
+    if (a.underline == VTERM_UNDERLINE_SINGLE) out += ";4";
+    if (a.underline == VTERM_UNDERLINE_DOUBLE) out += ";21";
+    if (a.underline == VTERM_UNDERLINE_CURLY) out += ";4:3";
+    if (a.blink) out += ";5";
+    if (a.reverse) out += ";7";
+    if (a.conceal) out += ";8";
+    if (a.strike) out += ";9";
+    if (a.font) {
+        out += ';';
+        append_number(out, 10u + a.font);
+    }
+    if (a.baseline == VTERM_BASELINE_RAISE) out += ";73";
+    if (a.baseline == VTERM_BASELINE_LOWER) out += ";74";
+    append_color(out, fg, true);
+    append_color(out, bg, false);
+    out += 'm';
+}
+
+bool same_pen(const VTermScreenCell& a, const VTermScreenCell& b) {
+    return std::memcmp(&a.attrs, &b.attrs, sizeof(a.attrs)) == 0 && vterm_color_is_equal(&a.fg, &b.fg) &&
+           vterm_color_is_equal(&a.bg, &b.bg);
+}
+
+} // namespace
+
+void Terminal::keep_screen() {
+    drop_kept();
+    if (alt_screen_ || cols_ <= 0 || rows_ <= 0) return;
+    kept_cols_ = cols_;
+    kept_rows_ = rows_;
+    kept_top_ = 0;
+    kept_.resize(static_cast<size_t>(cols_) * static_cast<size_t>(rows_));
+    for (int r = 0; r < rows_; ++r)
+        for (int c = 0; c < cols_; ++c) vterm_screen_get_cell(screen_, VTermPos{r, c}, kept_row(r) + c);
+}
+
+VTermScreenCell* Terminal::kept_row(int row) {
+    return kept_.data() + static_cast<size_t>((kept_top_ + row) % kept_rows_) * static_cast<size_t>(kept_cols_);
+}
+
+void Terminal::drop_kept() {
+    kept_.clear();
+    kept_.shrink_to_fit();
+    kept_map_.clear();
+    kept_until_ = 0;
+    restore_until_ = 0;
+    kept_pushed_ = false;
+    restore_wanted_ = false;
+    if (restores_last_) restores_ = restores_last_ = false;
+}
+
+bool Terminal::restore_kept() {
+    if (alt_screen_ || kept_cols_ != cols_ || kept_rows_ != rows_) return true;
+    VTermPos pos;
+    vterm_state_get_cursorpos(state_, &pos);
+    // In the last column the next character may be about to wrap; moving the
+    // cursor away and back would lose that.
+    if (pos.col >= cols_ - 1) return false;
+
+    std::string                  out;
+    std::vector<VTermScreenCell> now(static_cast<size_t>(cols_));
+    std::vector<uint8_t>         lost;
+    for (int r = 0; r < rows_; ++r) {
+        const VTermScreenCell* kept = kept_row(r);
+        for (int c = 0; c < cols_; ++c) vterm_screen_get_cell(screen_, VTermPos{r, c}, &now[static_cast<size_t>(c)]);
+        if (!lost_cells(now.data(), kept, cols_, kept_map_, lost)) continue;
+        const VTermScreenCell* run = nullptr; // the kept cell the pen was last set for, while the cursor follows on
+        for (int c = 0; c < cols_; ++c) {
+            if (!lost[static_cast<size_t>(c)]) {
+                if (now[static_cast<size_t>(c)].chars[0] != kWideContinuation) run = nullptr;
+                continue;
+            }
+            if (!run) {
+                out += "\x1b[";
+                append_number(out, static_cast<unsigned>(r + 1));
+                out += ';';
+                append_number(out, static_cast<unsigned>(c + 1));
+                out += 'H';
+            }
+            if (!run || !same_pen(*run, kept[c])) append_pen(out, kept[c].attrs, kept[c].fg, kept[c].bg);
+            run = &kept[c];
+            if (blank_cell(kept[c])) {
+                out += ' ';
+            } else {
+                for (int i = 0; i < VTERM_MAX_CHARS_PER_CELL && kept[c].chars[i]; ++i) append_utf8(out, kept[c].chars[i]);
+            }
+        }
+    }
+    if (out.empty()) return true;
+
+    // Then the pen and the cursor as the program left them.
+    VTermScreenCell pen{};
+    VTermValue      v;
+    const auto      number = [&](VTermAttr attr) { return vterm_state_get_penattr(state_, attr, &v) ? static_cast<unsigned>(v.number) : 0u; };
+    const auto      flag = [&](VTermAttr attr) { return vterm_state_get_penattr(state_, attr, &v) && v.boolean; };
+    pen.attrs.bold = flag(VTERM_ATTR_BOLD);
+    pen.attrs.underline = number(VTERM_ATTR_UNDERLINE) & 3u;
+    pen.attrs.italic = flag(VTERM_ATTR_ITALIC);
+    pen.attrs.blink = flag(VTERM_ATTR_BLINK);
+    pen.attrs.reverse = flag(VTERM_ATTR_REVERSE);
+    pen.attrs.conceal = flag(VTERM_ATTR_CONCEAL);
+    pen.attrs.strike = flag(VTERM_ATTR_STRIKE);
+    pen.attrs.font = number(VTERM_ATTR_FONT) & 15u;
+    pen.attrs.baseline = number(VTERM_ATTR_BASELINE) & 3u;
+    vterm_state_get_default_colors(state_, &pen.fg, &pen.bg);
+    if (vterm_state_get_penattr(state_, VTERM_ATTR_FOREGROUND, &v)) pen.fg = v.color;
+    if (vterm_state_get_penattr(state_, VTERM_ATTR_BACKGROUND, &v)) pen.bg = v.color;
+    append_pen(out, pen.attrs, pen.fg, pen.bg);
+    out += "\x1b[";
+    append_number(out, static_cast<unsigned>(pos.row + 1));
+    out += ';';
+    append_number(out, static_cast<unsigned>(pos.col + 1));
+    out += 'H';
+
+    vterm_input_write(vt_, out.data(), out.size());
+    vterm_screen_flush_damage(screen_);
+    return true;
+}
+
+void Terminal::settle_kept() {
+    if (kept_.empty()) return;
+    const uint64_t now = GetTickCount64();
+    // While the program has the mouse it can write any of the output back at
+    // any time - whenever it redraws something near it, or takes a menu away
+    // that lay over it - and the console host, whose own copy has lost the
+    // colours by then, sends its whole screen again after every command. So
+    // the screen is looked at after every piece of output. With the mouse let
+    // go it is looked at for a moment more: the program's word, the mouse and
+    // the output come through the console host in no fixed order.
+    if (restores_ && (restore_wanted_ || now < restore_until_ || mouse_reporting())) {
+        vterm_screen_flush_damage(screen_);
+        if (restore_kept()) restore_wanted_ = false;
+    }
+    // After the mouse was let go the screen is the output again; the copy says
+    // nothing about it once it has scrolled, and little a moment later.
+    if (kept_until_ && (kept_pushed_ || !restores_ || now > kept_until_)) drop_kept();
 }
 
 // The console host keeps its own copy of the screen, re-wraps it for the new
@@ -208,6 +512,15 @@ void Terminal::resize(int cols, int rows) {
 
     cols_ = cols;
     rows_ = rows;
+    // What the program draws back after this is cut for the new size its own way.
+    if (kept_until_) {
+        drop_kept();
+    } else {
+        kept_.clear();
+        kept_map_.clear();
+        restore_wanted_ = false;
+        restore_until_ = 0;
+    }
     damage_rows_.assign(static_cast<size_t>(rows), 0);
     scroll_offset_ = viewing ? static_cast<int>(scrollback_.size() - std::min(anchor, scrollback_.size())) : 0;
     damage_all_ = true;
@@ -477,7 +790,15 @@ void Terminal::get_cell(int view_row, int col, CellView& out) const {
     out.fg = default_fg_;
     out.bg = default_bg_;
 
-    const int row = view_row - scroll_offset_;
+    int row = view_row - scroll_offset_;
+    if (view_row >= rows_ - pinned_rows() && view_row < rows_) {
+        // The program's key bar: at the bottom of the window, not scrolled out of it.
+        row = view_row;
+    } else if (const int pinned = pinned_cells(); pinned > 0 && col >= cols_ - pinned) {
+        // The program's clock: in the corner of the window, not on the row that scrolled away.
+        if (view_row == 0) row = 0;
+        else if (row == 0) return;
+    }
     if (row < 0) {
         // History line.
         const int index = static_cast<int>(scrollback_.size()) + row;
@@ -751,6 +1072,32 @@ void Terminal::parse_image_osc() {
             if (history_hidden()) scroll_offset_ = 0;
             damage_all_ = true; // the scrollbar comes or goes
         }
+        // The same word says when the output is on the screen again (see keep_screen).
+        if (hint >= 0) {
+            restores_ = true;
+            restores_last_ = false;
+            restore_wanted_ = hint == 1;
+            if (!kept_until_) restore_until_ = hint == 1 ? GetTickCount64() + kRestoreMs : 0;
+        } else {
+            pinned_ = pinned_rows_ = 0;
+            if (kept_.empty() || kept_until_) restores_ = false;
+            else restores_last_ = restores_;
+        }
+        return;
+    }
+    // "clock;N": N cells at the right end of the top row; "keybar;N": N rows at the bottom.
+    const bool clock = s.compare(0, 6, "clock;") == 0;
+    if (clock || s.compare(0, 7, "keybar;") == 0) {
+        const size_t first = clock ? 6 : 7;
+        int          count = 0;
+        size_t       i = first;
+        for (; i < s.size() && s[i] >= '0' && s[i] <= '9' && count < 1000; ++i) count = count * 10 + (s[i] - '0');
+        if (i != s.size() || i == first || count > (clock ? 64 : 4)) count = 0;
+        int& pinned = clock ? pinned_ : pinned_rows_;
+        if (count != pinned) {
+            pinned = count;
+            if (scroll_offset_ > 0) damage_all_ = true;
+        }
         return;
     }
     if (s.compare(0, 4, "img;") != 0) return;
@@ -808,13 +1155,22 @@ int Terminal::on_settermprop(VTermProp prop, VTermValue* val, void* user) {
                                                                                : CursorShape::Block;
         self->damage_rows(self->cursor_.row, self->cursor_.row + 1);
         break;
-    case VTERM_PROP_MOUSE:
+    case VTERM_PROP_MOUSE: {
+        const bool had = self->mouse_reporting();
         self->mouse_mode_ = val->number;
+        if (!had && self->mouse_reporting()) {
+            self->keep_screen(); // the program is about to draw over the output
+        } else if (had && !self->mouse_reporting() && !self->kept_.empty()) {
+            self->restore_wanted_ = true; // it has put the output back, or is about to
+            self->kept_pushed_ = false;
+            self->kept_until_ = self->restore_until_ = GetTickCount64() + kRestoreMs;
+        }
         if (self->scroll_hint_ >= 0) { // what the program said about the history starts or stops counting
             if (self->history_hidden()) self->scroll_offset_ = 0;
             self->damage_all_ = true;
         }
         break;
+    }
     case VTERM_PROP_ALTSCREEN:
         self->alt_screen_ = val->boolean != 0;
         if (self->alt_screen_) self->scroll_offset_ = 0; // whatever history was being read, the program has the window now
@@ -847,6 +1203,30 @@ int Terminal::on_sb_pushline(int cols, const VTermScreenCell* cells, bool contin
     // Rows leave from the top: this is the top row, and the row above it is the newest in history.
     line.cont = self->top_cont_ || (continuation && !self->history_ends_blank(cols));
     self->top_cont_ = false;
+    // The copy of the screen (see keep_screen) scrolls with the screen; the row
+    // that leaves takes its old colours along.
+    std::vector<VTermScreenCell> fixed;
+    if (!self->kept_.empty() && cols == self->kept_cols_) {
+        VTermScreenCell*     kept = self->kept_row(0);
+        std::vector<uint8_t> lost;
+        if (self->restores_ && lost_cells(cells, kept, cols, self->kept_map_, lost)) {
+            fixed.assign(cells, cells + cols);
+            for (int i = 0; i < cols; ++i) {
+                if (!lost[static_cast<size_t>(i)]) continue;
+                fixed[static_cast<size_t>(i)].attrs = kept[i].attrs;
+                fixed[static_cast<size_t>(i)].fg = kept[i].fg;
+                fixed[static_cast<size_t>(i)].bg = kept[i].bg;
+            }
+            cells = fixed.data();
+        }
+        // Its place is the new bottom row, which holds nothing worth keeping.
+        VTermScreenCell blank{};
+        blank.width = 1;
+        vterm_state_get_default_colors(self->state_, &blank.fg, &blank.bg);
+        std::fill(kept, kept + cols, blank);
+        self->kept_top_ = (self->kept_top_ + 1) % self->kept_rows_;
+        self->kept_pushed_ = true;
+    }
     const int used = used_cells(cells, cols);
     line.cells.resize(static_cast<size_t>(used));
     for (int i = 0; i < used; ++i) line.cells[static_cast<size_t>(i)] = self->history_cell(cells[i]);

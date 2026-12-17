@@ -28,6 +28,7 @@
 # enough for Far and for farterm's own shortcuts, not for a program that reads
 # Ctrl+R as the character 0x12.
 #
+# -StartTitle waits, before the first step, until the window's title holds that text.
 # -UseClipboard saves what is on the clipboard and puts it back at the end.
 # A line "TEST WINDOW TOOK THE KEYBOARD after: <step>" means a step activated the window.
 param(
@@ -36,6 +37,7 @@ param(
     [string]$Type = '',
     [string]$Out,
     [int]$StartWaitMs = 2000,
+    [string]$StartTitle = '',
     [int]$EndWaitMs = 1200,
     [int]$Width = 0,
     [int]$Height = 0,
@@ -200,6 +202,17 @@ try {
     if ($h -eq [IntPtr]::Zero) { throw 'no window' }
     [void][W]::ShowWindow($h, 4); [void][W]::SetWindowPos($h, [IntPtr]1, 0, 0, 0, 0, 0x13)   # started minimized; shown behind everything, not activated
     if ($Width -gt 0) { [void][W]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, $Width, $Height, 0x16) }
+    if ($StartTitle) {
+        # A program that is slow to start now and then (a virus scan of a new file, a cold disk):
+        # wait until its title is on the window, then the usual time for it to draw.
+        $sb = New-Object System.Text.StringBuilder 512
+        for ($i = 0; $i -lt 300; $i++) {
+            [void]$sb.Clear(); [void][W]::GetWindowTextW($h, $sb, 512)
+            if ($sb.ToString() -like "*$StartTitle*") { break }
+            Start-Sleep -Milliseconds 100
+        }
+        if ($i -ge 300) { "the program did not start in 30 seconds: no '$StartTitle' in the title [$($sb.ToString())]" }
+    }
     Start-Sleep -Milliseconds $StartWaitMs
     $gpuJob = $null
     if ($GpuSeconds -gt 0) {

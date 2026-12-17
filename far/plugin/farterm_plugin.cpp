@@ -17,7 +17,15 @@
 //     OSC 9999 ; scroll ; 1 ST    the panels are off: the screen is the end of the output
 //
 // With 0 the terminal shows no history and no scrollbar; with 1 the wheel and
-// Shift+PgUp scroll the history instead of going to Far.
+// Shift+PgUp scroll the history instead of going to Far. The same word tells
+// the terminal when the output is on the screen again: Far writes it back in
+// the console's sixteen colours, and the terminal then gives it its own.
+//
+//     OSC 9999 ; clock ; N ST     N cells at the right end of the top row are Far's clock
+//     OSC 9999 ; keybar ; N ST    N rows at the bottom are Far's key bar
+//
+// so that the clock stays in the corner and the key bar at the bottom while
+// the history is scrolled.
 
 #include <plugin.hpp>
 
@@ -25,6 +33,7 @@
 
 #include <initguid.h>
 
+#include <cwchar>
 #include <string>
 
 // {FB6B119A-37A3-4808-99C0-F2717334C0AF}
@@ -38,6 +47,8 @@ bool              g_queued = false;  // an evaluation is waiting in Far's queue
 bool              g_force = false;   // send even if nothing seems to have changed
 std::wstring      g_shown;           // the request the terminal has now; empty = no image
 int               g_scroll = -1;     // what the terminal was told about its history; -1 = nothing yet
+int               g_clock = 0;       // ...and about the cells of Far's clock
+int               g_keybar = 0;      // ...and the rows of its key bar
 
 // Formats WIC can open on a stock Windows 11 (some through Store codecs).
 const wchar_t* const kImageExtensions[] = {
@@ -131,11 +142,72 @@ bool output_shown() {
     return true;
 }
 
+// How many cells at the right end of the top row hold Far's clock; 0 if it
+// shows none. Far does not let a plugin read that setting, so the screen is
+// asked: the clock is the time of day the way Windows writes it without seconds.
+int clock_cells() {
+    const HANDLE out = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                   OPEN_EXISTING, 0, nullptr);
+    if (out == INVALID_HANDLE_VALUE) return 0;
+    int                        cells = 0;
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (GetConsoleScreenBufferInfo(out, &info)) {
+        FILETIME now{};
+        GetSystemTimeAsFileTime(&now);
+        ULARGE_INTEGER ticks{};
+        ticks.LowPart = now.dwLowDateTime;
+        ticks.HighPart = now.dwHighDateTime;
+        // The clock may still show the minute that has just ended.
+        for (int back = 0; back < 2 && cells == 0; ++back, ticks.QuadPart -= 60ull * 10'000'000ull) {
+            FILETIME   then{static_cast<DWORD>(ticks.LowPart), static_cast<DWORD>(ticks.HighPart)};
+            SYSTEMTIME utc{}, local{};
+            wchar_t    text[40], shown[40];
+            if (!FileTimeToSystemTime(&then, &utc) || !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local)) break;
+            const int length = GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, &local, nullptr, text, 40) - 1;
+            const int width = info.srWindow.Right - info.srWindow.Left + 1;
+            if (length < 1 || length > width) break;
+            DWORD       read = 0;
+            const COORD at{static_cast<SHORT>(info.srWindow.Right + 1 - length), info.srWindow.Top};
+            if (!ReadConsoleOutputCharacterW(out, shown, static_cast<DWORD>(length), at, &read) || read != static_cast<DWORD>(length)) break;
+            if (std::wmemcmp(text, shown, static_cast<size_t>(length)) == 0) cells = length;
+        }
+    }
+    CloseHandle(out);
+    return cells;
+}
+
+// How many rows at the bottom of the screen are Far's key bar (Ctrl+B).
+int keybar_rows() {
+    FarSettingsCreate settings{sizeof(FarSettingsCreate), {}, INVALID_HANDLE_VALUE}; // the zero id: Far's own settings
+    if (!g_far.SettingsControl(INVALID_HANDLE_VALUE, SCTL_CREATE, 0, &settings)) return 0;
+    FarSettingsItem item{};
+    item.StructSize = sizeof(item);
+    item.Root = FSSF_SCREEN;
+    item.Name = L"KeyBar";
+    item.Type = FST_QWORD;
+    const bool shown = g_far.SettingsControl(settings.Handle, SCTL_GET, 0, &item) && item.Number != 0;
+    g_far.SettingsControl(settings.Handle, SCTL_FREE, 0, nullptr);
+    return shown ? 1 : 0;
+}
+
 void evaluate() {
     const int scroll = output_shown() ? 1 : 0;
     if (scroll != g_scroll) {
         send(scroll ? L"scroll;1" : L"scroll;0");
         g_scroll = scroll;
+    }
+    // With the output shown the terminal scrolls its history under Far, and has
+    // to know what is not output: the clock stays in its corner and the key bar
+    // at the bottom.
+    const int clock = scroll ? clock_cells() : 0;
+    if (clock != g_clock) {
+        send(L"clock;" + std::to_wstring(clock));
+        g_clock = clock;
+    }
+    const int keybar = scroll ? keybar_rows() : 0;
+    if (keybar != g_keybar) {
+        send(L"keybar;" + std::to_wstring(keybar));
+        g_keybar = keybar;
     }
 
     std::wstring request;
@@ -163,7 +235,7 @@ void WINAPI GetGlobalInfoW(GlobalInfo* info) {
     info->Version = MAKEFARVERSION(FARTERM_VERSION_MAJOR, FARTERM_VERSION_MINOR, FARTERM_VERSION_PATCH, FARTERM_VERSION_BUILD, VS_RELEASE);
     info->Guid = kPluginGuid;
     info->Title = L"farterm";
-    info->Description = L"For Far in the farterm terminal: pictures in Quick View, history when the panels are off";
+    info->Description = L"For Far in the farterm terminal: pictures in Quick View; history and the colours of the output when the panels are off";
     info->Author = L"farterm";
 }
 

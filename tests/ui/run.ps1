@@ -38,11 +38,12 @@ function New-Ini([string]$Name, [string[]]$Profiles, [string]$Open, [string]$Tab
 }
 
 # Runs one window. Returns the driver's output lines.
-function Invoke-Drive([string]$Name, [string]$Ini, [string]$Type, [int]$StartWaitMs = 2000, [switch]$Clip, [string]$ChildArgs = '') {
+function Invoke-Drive([string]$Name, [string]$Ini, [string]$Type, [int]$StartWaitMs = 2000, [switch]$Clip, [string]$ChildArgs = '', [string]$StartTitle = '') {
     Write-File "${Name}_set1.txt" 'MARKER-nothing-was-copied'
     $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PSScriptRoot\drive.ps1", '-Exe', $Exe, '-WorkDir', $WorkDir,
            '-Type', $Type, '-Out', "$WorkDir\$Name.png", '-StartWaitMs', $StartWaitMs)
     if ($ChildArgs) { $a += @('-ChildArgs', $ChildArgs) }
+    if ($StartTitle) { $a += @('-StartTitle', $StartTitle) }
     if ($Clip) { $a = @('-STA') + $a + @('-UseClipboard') }
     $env:FARTERM_CONFIG = $Ini
     try { & powershell @a 2>&1 | ForEach-Object { "$_" } } finally { $env:FARTERM_CONFIG = $null }
@@ -99,7 +100,7 @@ function New-FarSetup {
     if ($fresh) {
         # Far's first start with a new profile is slow and loses the keys typed meanwhile: get it over with.
         $ini = New-Ini 'far.ini' @("far = $command") 'far'
-        Invoke-Drive 'farfirst' $ini '{CLIENT:1089:595}{SLEEP:4000}{F10}{SLEEP:600}{ENTER}{SLEEP:1500}' -StartWaitMs 3500 | Out-Null
+        Invoke-Drive 'farfirst' $ini '{CLIENT:1089:595}{SLEEP:4000}{F10}{SLEEP:600}{ENTER}{SLEEP:1500}' -StartWaitMs 3000 -StartTitle '} - Far' | Out-Null
     }
     $command
 }
@@ -279,7 +280,7 @@ $tests['far: picture under a dialog repaints the same'] = {
     $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
     $t = '{CLIENT:1089:595}{SLEEP:1500}{DOWN}{CTRL:81}{SLEEP:2000}{SHOT:5}{F7}{SLEEP:900}{SHOT:1}{REPAINT}{SLEEP:300}{SHOT:2}{ESC}{SLEEP:600}' +
          '{UP}{DOWN}{SLEEP:1500}{SHOT:3}{REPAINT}{SLEEP:300}{SHOT:4}{CTRL:81}{SLEEP:500}{F10}{SLEEP:500}{ENTER}{SLEEP:800}'
-    $r = Invoke-Drive 'farpic' $ini $t -StartWaitMs 3500
+    $r = Invoke-Drive 'farpic' $ini $t -StartWaitMs 3000 -StartTitle '} - Far'
     $script:last = $r
     $bad = Test-Images "$WorkDir\farpic_s1.png" "$WorkDir\farpic_s2.png"
     if ($bad) { return "dialog over the picture: $bad" }
@@ -312,7 +313,7 @@ $tests['far: history hides under the panels and scrolls with them off'] = {
          '{SHIFT:33}{SLEEP:400}{SHOT:3}' + $copy + '3}' +                              # ...and Shift+PgUp a page more
          '{CTRL:79}{SLEEP:800}{SHOT:4}' + $copy + '4}' +                               # panels up again: the screen, no history
          '{F10}{SLEEP:600}{ENTER}{SLEEP:1500}'
-    $r = Invoke-Drive 'farscroll' $ini $t -Clip -StartWaitMs 3500
+    $r = Invoke-Drive 'farscroll' $ini $t -Clip -StartWaitMs 3000 -StartTitle '} - Far'
     $script:last = $r
     $one = (Get-Clip $r 1) -join "`n"
     if ($one -match 'abcdefgh' -or $one -notmatch 'a_picture') { return "with the panels up the window shows: [$($one.Substring(0, [Math]::Min(200, $one.Length)))]" }
@@ -321,11 +322,40 @@ $tests['far: history hides under the panels and scrolls with them off'] = {
     $two = Get-Clip $r 2
     if (@($two -match $whole).Count -lt 8) { return 'with the panels off, after the wheel: ' + (($two | Select-Object -First 3) -join ' | ') }
     if (($two -join "`n") -notmatch '(?m)^L4[0-4] ') { return 'with the panels off the wheel did not scroll back: ' + (($two | Select-Object -First 2) -join ' | ') }
+    # The clock stays in the corner of the window: it does not go down with the row it is on.
+    $clock = '\d:\d\d'
+    if ($two[0] -notmatch $clock) { return "Far's clock is not in the corner of the scrolled window: [$($two[0])]" }
+    $moved = @($two | Select-Object -Skip 1) -match $clock
+    if ($moved) { return "Far's clock scrolled with the history: [$($moved[0])]" }
+    # ...and its key bar at the bottom.
+    $bottom = @($two | Where-Object { $_ }) | Select-Object -Last 1
+    if ($bottom -notmatch '^1\w+\s+2\w+\s+3\w+') { return "Far's key bar is not at the bottom of the scrolled window: [$bottom]" }
     $three = Get-Clip $r 3
     if (@($three -match $whole).Count -lt 8) { return 'with the panels off, after Shift+PgUp: ' + (($three | Select-Object -First 3) -join ' | ') }
     if (($three -join "`n") -notmatch '(?m)^L2\d ') { return 'Shift+PgUp did not page back: ' + (($three | Select-Object -First 2) -join ' | ') }
     $four = (Get-Clip $r 4) -join "`n"
     if ($four -match 'abcdefgh' -or $four -notmatch 'a_picture') { return "with the panels up again the window shows: [$($four.Substring(0, [Math]::Min(200, $four.Length)))]" }
+}
+
+# Far reads the output back from the console, which gives it sixteen colours, and
+# writes that when the panels go: the terminal has to give the text its colours again.
+$tests['far: output keeps its colours when the panels come and go'] = {
+    $farCmd = New-FarSetup
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
+    $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
+    $t = '{CLIENT:1089:595}{SLEEP:1500}type ' + "$WorkDir\rgb.txt" + '{ENTER}{SLEEP:2000}{SHOT:1}' +   # panels up, over the output
+         '{CTRL:79}{SLEEP:1000}{SHOT:2}' +                                                           # panels off
+         '{CTRL:79}{SLEEP:800}{CTRL:79}{SLEEP:1000}{SHOT:3}' +                                       # on and off again
+         'echo more{ENTER}{SLEEP:1500}{SHOT:4}echo again{ENTER}{SLEEP:1500}{SHOT:5}' +               # commands with them off: the console host sends its copy again
+         '{WHEELUP:2:300:300}{SLEEP:400}{SHOT:6}' +
+         '{CTRL:79}{SLEEP:800}{F10}{SLEEP:600}{ENTER}{SLEEP:1500}'
+    $r = Invoke-Drive 'farrgb' $ini $t -StartWaitMs 3000 -StartTitle '} - Far'
+    $script:last = $r
+    $n = 1..6 | ForEach-Object { Get-OrangeCount "$WorkDir\farrgb_s$_.png" }
+    if ($n[0] -gt 200) { return "the panels should cover the orange lines ($($n[0]) orange pixels, see $WorkDir\farrgb_s1.png)" }
+    foreach ($i in 1..5) {
+        if ($n[$i] -lt 1500) { return "the orange lines lost their colour (photograph $($i + 1): $($n[$i]) orange pixels, see $WorkDir\farrgb_s$($i + 1).png)" }
+    }
 }
 
 # --- run -------------------------------------------------------------------------------------------------------
@@ -341,6 +371,7 @@ Write-File 'nl.txt' ((1..60 | ForEach-Object { 'L{0:d2} {1} END{0:d2}' -f $_, $c
 Write-File 'alt.cmd' "@echo off`r`necho $esc[?1049h$esc[HALTSCREEN-TEXT`r`nset /p x=`r`necho $esc[?1049l`r`n"
 Write-File 'keys.ps1' ("`$e = [char]27; [Console]::Write(`"`$e[?1049h`$e[HKEYS:`")`r`n" +   # a full-screen program that names the keys it gets
     "while (`$true) { `$k = [Console]::ReadKey(`$true); if (`$k.Key -eq 'Enter') { break }; [Console]::Write(' ' + `$k.Key) }`r`n[Console]::Write(`"`$e[?1049l`")`r`n")
+Write-File 'rgb.txt' ((1..4 | ForEach-Object { "$esc[48;2;255;128;0m$esc[38;2;0;0;0m  ORANGE LINE $_ $(' ' * 50)$esc[m" }) -join "`r`n")
 Write-File 'unc.cmd' "@echo $esc]9;9;\\localhost\c`$$esc\`r`n"
 Write-File 'uri.cmd' "@echo $esc]7;file://somehost/C:/Windows/Fonts$esc\`r`n"
 

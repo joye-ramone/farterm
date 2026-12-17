@@ -631,6 +631,206 @@ void test_scroll_hint() {
     CHECK(!x.t.scrolls_history());
 }
 
+uint32_t fg_at(const Terminal& t, int view_row, int col) {
+    CellView cell;
+    t.get_cell(view_row, col, cell);
+    return cell.fg;
+}
+uint32_t bg_at(const Terminal& t, int view_row, int col) {
+    CellView cell;
+    t.get_cell(view_row, col, cell);
+    return cell.bg;
+}
+
+// A program that draws over the output (Far's panels) puts it back in the
+// sixteen colours the console gave it. Once its plugin has spoken the terminal
+// gives the text its own colours again.
+void test_kept_colors() {
+    const std::string rich = "\x1b[38;2;200;120;40mORANGE\x1b[m plain\r\n\x1b[38;5;208mINDEXED\x1b[m\r\n\x1b[48;2;10;20;30m bar \x1b[m\r\n";
+    const std::string panels = "\x1b[H\x1b[44;97mPANEL PANEL PANEL   \r\nPANEL PANEL PANEL   \r\n     \x1b[m\x1b[4;1H";
+    // The nearest of the sixteen, as the console gives them.
+    const std::string back = "\x1b[H\x1b[mORANGE plain\x1b[K\r\n\x1b[33mINDEXED\x1b[m\x1b[K\r\n\x1b[44m bar \x1b[m\x1b[K\x1b[4;1H";
+    {
+        Term x(20, 5);
+        x.feed(rich);
+        const uint32_t orange = fg_at(x.t, 0, 0), indexed = fg_at(x.t, 1, 0), plain = fg_at(x.t, 0, 7), bar = bg_at(x.t, 2, 0);
+        CHECK_EQ(orange, 0xC87828u);
+        CHECK(indexed != plain);
+        CHECK_EQ(bar, 0x0A141Eu);
+
+        x.feed("\x1b[?1003h\x1b]9999;scroll;0\x1b\\"); // takes the mouse: the screen is kept
+        x.feed(panels);
+        CHECK_EQ(view_text(x.t, 0), "PANEL PANEL PANEL");
+        CHECK_EQ(fg_at(x.t, 0, 0), 0xFFFFFFu);
+        CHECK_EQ(bg_at(x.t, 2, 0), 0x000080u); // a blank of the panels is no blank of the output
+
+        x.feed(back); // panels off: the rows that read as they did have their colours again
+        CHECK_EQ(fg_at(x.t, 0, 0), orange);
+        x.feed("\x1b]9999;scroll;1\x1b\\");
+        CHECK_EQ(view_text(x.t, 0), "ORANGE plain");
+        CHECK_EQ(fg_at(x.t, 0, 0), orange);
+        CHECK_EQ(fg_at(x.t, 0, 5), orange);
+        CHECK_EQ(fg_at(x.t, 0, 7), plain);
+        CHECK_EQ(fg_at(x.t, 1, 0), indexed);
+        CHECK_EQ(bg_at(x.t, 2, 0), bar);
+        CHECK_EQ(bg_at(x.t, 2, 4), bar);
+        CHECK_EQ(bg_at(x.t, 2, 5), bg_at(x.t, 0, 0));
+        CHECK_EQ(x.t.cursor_view_row(), 3); // the cursor and the pen are the program's
+        CHECK_EQ(x.t.cursor_col(), 0);
+        x.feed("x");
+        CHECK_EQ(fg_at(x.t, 3, 0), plain);
+        x.feed("\r\x1b[K");
+
+        // The word may come before the output it speaks of: the console host sends them in either order.
+        x.feed("\x1b]9999;scroll;0\x1b\\" + panels);
+        x.feed("\x1b]9999;scroll;1\x1b\\");
+        CHECK_EQ(fg_at(x.t, 0, 0), 0xFFFFFFu); // the panels are still there, and are left alone
+        CHECK_EQ(bg_at(x.t, 2, 0), 0x000080u);
+        x.feed(back);
+        CHECK_EQ(fg_at(x.t, 0, 0), orange);
+        CHECK_EQ(bg_at(x.t, 2, 0), bar);
+
+        // A character that is not what it was keeps the colour it came in...
+        x.feed("\x1b]9999;scroll;0\x1b\\" + panels);
+        x.feed("\x1b[H\x1b[mORANGX plain\x1b[K\r\n\x1b[33mINDEXED\x1b[m\x1b[K\r\n\x1b[44m bar \x1b[m\x1b[K\x1b[4;1H\x1b]9999;scroll;1\x1b\\");
+        CHECK_EQ(fg_at(x.t, 0, 4), orange);
+        CHECK_EQ(fg_at(x.t, 0, 5), plain);
+        // ...and a row that reads differently is not the output: a dialog of
+        // the program's, with a letter and its blanks where the output has them.
+        x.feed("\x1b[2;1H\x1b[30;47mIN A DIALOG, NOT OUT\x1b[m\x1b[3;1H\x1b[44m     \x1b[m\x1b[4;1H");
+        CHECK_EQ(fg_at(x.t, 1, 0), 0x000000u);
+        CHECK_EQ(bg_at(x.t, 2, 0), 0x000080u);
+
+        // A command: the output goes back, the screen scrolls for the command
+        // line, the mouse is let go and the command writes. All in one piece.
+        x.feed("\x1b]9999;scroll;0\x1b\\" + panels);
+        x.feed(back + "\x1b[5;1H>cmd\r\n\x1b[?1003l" "out1\r\nout2\r\nout3\r\n");
+        CHECK_EQ(x.t.history_size(), 4);
+        x.t.scroll_to(4);
+        CHECK_EQ(view_text(x.t, 0), "ORANGE plain");
+        CHECK_EQ(fg_at(x.t, 0, 0), orange); // left the screen before the mouse was let go
+        CHECK_EQ(view_text(x.t, 1), "INDEXED");
+        CHECK_EQ(fg_at(x.t, 1, 0), indexed); // ...and after
+        CHECK_EQ(bg_at(x.t, 2, 0), bar);
+        CHECK_EQ(view_text(x.t, 4), ">cmd");
+        x.t.scroll_to_bottom();
+
+        // The copy went with that screen: the same words later are new words.
+        x.feed("\x1b[2J\x1b[HORANGE plain\r\n");
+        CHECK_EQ(fg_at(x.t, 0, 0), plain);
+
+        // Leaving: the word is taken back, the mouse let go, and only then the output put back.
+        x.feed("\x1b[2J\x1b[H" + rich + "\x1b[?1003h");
+        x.feed(panels);
+        x.feed("\x1b]9999;scroll\x1b\\\x1b[?1003l");
+        x.feed(back);
+        CHECK_EQ(fg_at(x.t, 0, 0), orange);
+        CHECK_EQ(fg_at(x.t, 1, 0), indexed);
+    }
+    {
+        // With the panels off the output is written back at any time, with no
+        // word about it: the console host sends its screen - where the colours
+        // are lost for good - after every command.
+        Term x(20, 5);
+        x.feed(rich);
+        const uint32_t orange = fg_at(x.t, 0, 0), bar = bg_at(x.t, 2, 0);
+        x.feed("\x1b[?1003h\x1b]9999;scroll;1\x1b\\");
+        x.feed("\x1b[4;1H>cmd\r\n\x1b[?1003l" "out\r\n\x1b[?1003h"); // a command, panels off; one row has gone into history
+        x.feed("\x1b[H\x1b[33mINDEXED\x1b[m\x1b[K\r\n\x1b[44m bar \x1b[m\x1b[K\r\n>cmd\r\nout\x1b[5;1H");
+        CHECK_EQ(view_text(x.t, 1), " bar");
+        CHECK_EQ(bg_at(x.t, 1, 0), bar);
+        x.feed("\x1b[4;1H\x1b[K\x1b[5;1H"); // the same while something else is redrawn
+        x.feed("\x1b[H\x1b[33mINDEXED\x1b[m\x1b[K\r\n\x1b[44m bar \x1b[m\x1b[K\x1b[5;1H");
+        CHECK_EQ(bg_at(x.t, 1, 0), bar);
+        CHECK(fg_at(x.t, 0, 0) != 0x808000u);
+        x.t.scroll_to(1);
+        CHECK_EQ(view_text(x.t, 0), "ORANGE plain");
+        CHECK_EQ(fg_at(x.t, 0, 0), orange);
+    }
+    {
+        // A menu over part of a row: the output beside it keeps its colours,
+        // the menu and its shadow are the program's.
+        Term x(40, 4);
+        x.feed("\x1b[38;2;200;120;40mabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN\x1b[m\r\n\x1b[38;2;200;120;40mxyz\x1b[m\r\n");
+        const uint32_t orange = fg_at(x.t, 0, 0);
+        x.feed("\x1b[?1003h\x1b]9999;scroll;1\x1b\\");
+        x.feed("\x1b[H\x1b[mabcdefghij\x1b[30;47m[##################]\x1b[90mEF\x1b[mGHIJKLMN"
+               "\x1b[2;1Hxyz\x1b[30;47m[##################]\x1b[m\x1b[3;1H");
+        CHECK_EQ(fg_at(x.t, 0, 0), orange);
+        CHECK_EQ(fg_at(x.t, 0, 9), orange);
+        CHECK_EQ(fg_at(x.t, 0, 10), 0x000000u);
+        CHECK_EQ(fg_at(x.t, 0, 29), 0x000000u);
+        CHECK(fg_at(x.t, 0, 30) != orange); // the shadow
+        CHECK(fg_at(x.t, 0, 31) != orange);
+        CHECK_EQ(fg_at(x.t, 0, 32), orange);
+        CHECK(fg_at(x.t, 1, 0) != orange); // three letters beside a box say too little
+        x.feed("\x1b[H\x1b[mabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN\x1b[2;1Hxyz\x1b[K\x1b[3;1H"); // the menu goes
+        CHECK_EQ(fg_at(x.t, 0, 20), orange);
+        CHECK_EQ(fg_at(x.t, 0, 30), orange);
+        CHECK_EQ(fg_at(x.t, 1, 0), orange);
+    }
+    {
+        // No plugin, no word: nothing is touched.
+        Term x(20, 5);
+        x.feed(rich + "\x1b[?1003h" + panels + back);
+        const uint32_t plain = fg_at(x.t, 0, 7);
+        CHECK_EQ(fg_at(x.t, 0, 0), plain);
+        x.feed("\x1b[?1003l");
+        CHECK_EQ(fg_at(x.t, 0, 0), plain);
+    }
+}
+
+// Far's clock sits in the corner of its screen. With the history scrolled under
+// Far the corner of the window keeps it.
+void test_pinned_clock() {
+    Term x(20, 4);
+    for (int i = 0; i < 10; ++i) {
+        char buf[16];
+        std::snprintf(buf, sizeof buf, "line%02d\r\n", i);
+        x.feed(buf);
+    }
+    x.feed("\x1b[?1003h\x1b]9999;scroll;1\x1b\\\x1b]9999;clock;5\x1b\\");
+    x.feed("\x1b[1;16H12:34\x1b[4;1H");
+    CHECK_EQ(view_text(x.t, 0), "line07         12:34");
+    CHECK_EQ(x.t.pinned_cells(), 0); // nothing is scrolled
+
+    x.t.scroll_lines(2);
+    CHECK_EQ(x.t.pinned_cells(), 5);
+    CHECK_EQ(view_text(x.t, 0), "line05         12:34");
+    CHECK_EQ(view_text(x.t, 1), "line06");
+    CHECK_EQ(view_text(x.t, 2), "line07");
+    x.feed("\x1b[1;16H12:35\x1b[4;1H"); // the minute ends while the history is read
+    CHECK_EQ(view_text(x.t, 0), "line05         12:35");
+
+    x.feed("\x1b]9999;clock;0\x1b\\"); // Far shows no clock
+    CHECK_EQ(view_text(x.t, 0), "line05");
+    CHECK_EQ(view_text(x.t, 2), "line07         12:35");
+    x.feed("\x1b]9999;clock;5\x1b\\\x1b]9999;scroll;0\x1b\\"); // panels: no history, nothing to keep in place
+    CHECK_EQ(x.t.pinned_cells(), 0);
+    CHECK_EQ(view_text(x.t, 0), "line07         12:35");
+    x.feed("\x1b]9999;scroll;1\x1b\\\x1b]9999;clock;999\x1b\\"); // not a clock
+    x.t.scroll_lines(2);
+    CHECK_EQ(x.t.pinned_cells(), 0);
+
+    // The key bar: the bottom row of the screen stays the bottom row of the window.
+    x.t.scroll_to_bottom();
+    x.feed("\x1b[4;1H1Help 2Menu\x1b[3;1H");
+    x.feed("\x1b]9999;clock;5\x1b\\\x1b]9999;keybar;1\x1b\\");
+    CHECK_EQ(x.t.pinned_rows(), 0);
+    x.t.scroll_lines(2);
+    CHECK_EQ(x.t.pinned_rows(), 1);
+    CHECK_EQ(view_text(x.t, 0), "line05         12:35");
+    CHECK_EQ(view_text(x.t, 2), "line07");
+    CHECK_EQ(view_text(x.t, 3), "1Help 2Menu");
+    x.t.scroll_lines(100);
+    CHECK_EQ(view_text(x.t, 0), "line00         12:35");
+    CHECK_EQ(view_text(x.t, 3), "1Help 2Menu");
+    x.feed("\x1b]9999;keybar;0\x1b\\");
+    CHECK_EQ(view_text(x.t, 3), "line03");
+    x.feed("\x1b]9999;keybar;1\x1b\\\x1b]9999;scroll\x1b\\"); // the word taken back takes these along
+    CHECK_EQ(x.t.pinned_rows(), 0);
+}
+
 void test_mouse_reports() {
     Term x(80, 25);
     CHECK(!x.t.mouse_reporting());
@@ -749,6 +949,8 @@ const TestCase kTests[] = {
     {"folder report", test_folder_report},
     {"picture requests", test_picture_requests},
     {"scroll hint", test_scroll_hint},
+    {"kept colours", test_kept_colors},
+    {"pinned clock", test_pinned_clock},
     {"mouse reports", test_mouse_reports},
     {"focus reports", test_focus_reports},
     {"damage", test_damage},

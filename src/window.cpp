@@ -194,12 +194,27 @@ void zoom(App& app, int steps) {
     layout(app);
 }
 
+// FARTERM_DUMP=<file>: everything the programs send, byte for byte, appended to
+// that file. For finding out what a program really asked for.
+static void dump_output(const char* data, size_t len) {
+    static HANDLE file = [] {
+        wchar_t path[MAX_PATH];
+        const DWORD n = GetEnvironmentVariableW(L"FARTERM_DUMP", path, MAX_PATH);
+        if (n == 0 || n >= MAX_PATH) return INVALID_HANDLE_VALUE;
+        return CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }();
+    if (file == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    WriteFile(file, data, static_cast<DWORD>(len), &written, nullptr);
+}
+
 static void drain_pty(App& app, Session& s) {
     s.pty.take_output(s.io_buf);
     if (s.io_buf.empty()) return;
     const bool active = &s == &cur(app);
     s.last_output_at = GetTickCount64();
     if (active && app.perf.key_at && !app.perf.output_at) app.perf.output_at = Perf::now();
+    dump_output(s.io_buf.data(), s.io_buf.size());
     s.term.feed(s.io_buf.data(), s.io_buf.size());
 
     ImageCommand cmd;

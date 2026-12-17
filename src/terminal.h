@@ -3,8 +3,10 @@
 #include <vterm.h>
 
 #include <cstdint>
+#include <algorithm>
 #include <deque>
 #include <string>
+#include <utility>
 #include <vector>
 
 // One cell as the renderer wants it: colours resolved to RGB, reverse applied.
@@ -147,6 +149,13 @@ public:
     bool history_hidden() const { return alt_screen_ || (mouse_reporting() && scroll_hint_ == 0); }
     // The wheel and Shift+PgUp are the history's although the program takes the mouse.
     bool scrolls_history() const { return !alt_screen_ && mouse_reporting() && scroll_hint_ == 1; }
+    // While the history is scrolled that way, this many cells at the right end
+    // of the program's top row stay in the corner of the window instead of
+    // moving with the row (OSC 9999;clock;N - Far's clock).
+    int  pinned_cells() const { return scrolls_history() && scroll_offset_ > 0 ? std::min(pinned_, cols_) : 0; }
+    // ...and this many rows at the bottom of its screen stay at the bottom of
+    // the window (OSC 9999;keybar;N - Far's key bar).
+    int  pinned_rows() const { return scrolls_history() && scroll_offset_ > 0 ? std::min(pinned_rows_, rows_ - 1) : 0; }
     void mouse_move(int row, int col, VTermModifier mods);
     void mouse_button(int button, bool pressed, VTermModifier mods);
     void focus(bool gained);
@@ -178,6 +187,21 @@ private:
     static int  on_osc(int command, VTermStringFragment frag, void* user);
 
     uint32_t to_rgb(VTermColor c) const;
+
+    // A program that draws its own screen over the output of others (Far's
+    // panels) puts that output back from a copy it read from the console, and
+    // the console only gives it the sixteen colours: text in any other colour
+    // comes back in the nearest of them. The terminal still knows better. It
+    // keeps the screen as it was when the program took the mouse, and when the
+    // program puts the output back - its plugin says so, or it lets go of the
+    // mouse to run a command or to leave - the rows that read as they did then,
+    // now in plain colours, get their old colours again.
+    // Only for a program whose plugin has spoken (OSC 9999;scroll).
+    void keep_screen();
+    void drop_kept();
+    bool restore_kept();  // false: not now (the cursor may be in the middle of a wrap)
+    void settle_kept();   // after a piece of output
+    VTermScreenCell* kept_row(int row);
     void     damage_rows(int first, int end); // screen rows [first, end)
     void     parse_image_osc();
 
@@ -214,6 +238,21 @@ private:
     size_t                  max_scrollback_ = 10000;
     int                     scroll_offset_ = 0; // 0 = live screen; N = N lines back
     int                     scroll_hint_ = -1;  // what the program said about the history: -1 nothing, 0, 1
+    int                     pinned_ = 0;        // cells of the top row's right end that do not scroll (the program's clock)
+    int                     pinned_rows_ = 0;   // rows at the bottom that do not scroll (its key bar)
+
+    std::vector<VTermScreenCell> kept_;         // the screen when the program took the mouse; empty = none
+    std::vector<std::pair<VTermColor, VTermColor>> kept_map_; // its colours, and what they were seen to come back as
+    int      kept_cols_ = 0;
+    int      kept_rows_ = 0;
+    int      kept_top_ = 0;           // which of its rows is the top one: it scrolls with the screen
+    bool     restores_ = false;       // the program's plugin has spoken: colours are put back
+    bool     restores_last_ = false;  // ...and has taken its word back: once more, when the mouse is let go
+    bool     restore_wanted_ = false;
+    uint64_t restore_until_ = 0;      // ...and after every piece of output until then (tick count)
+    bool     kept_pushed_ = false;    // a row went into history since the mouse was let go
+    uint64_t kept_until_ = 0;         // the mouse was let go: the copy is good until then (tick count); 0 = still held
+    uint8_t  scan_ = 0;               // where feed() is in a "CSI ? ... l" sequence
     uint64_t                sb_dropped_ = 0;
     bool                    sb_locked_ = false;  // resizing: libvterm must not add rows to history
     // Whether the newest history row holds all of its cells. A row that came

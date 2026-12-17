@@ -120,6 +120,10 @@ farterm.exe far.exe         one tab running that command line
 
 Everything after the program name is the child's command line, as it is.
 
+To see what a program really sends, set the environment variable
+`FARTERM_DUMP` to a file name before starting farterm: every byte that comes
+from the programs in its tabs is appended to that file.
+
 ### Settings
 
 All settings are in one ini file; farterm has no settings window. Copy
@@ -260,13 +264,42 @@ The plugin tells the terminal which of the two it is, after every key or click:
 ```
 OSC 9999 ; scroll ; 0 ST    Far's own screen fills the window
 OSC 9999 ; scroll ; 1 ST    the panels are off
+OSC 9999 ; clock ; N ST     N cells at the right end of the top row are Far's clock
+OSC 9999 ; keybar ; N ST    N rows at the bottom are Far's key bar
 ```
+
+Far draws its clock on the top row of the screen and its key bar (`Ctrl+B`)
+on the bottom row. With the history scrolled those rows move down the window;
+the clock and the key bar do not, they stay where they are. (Far does not let
+a plugin read whether it shows a clock, so the plugin looks at the screen for
+the time of day.)
 
 The word counts only while the program takes the mouse, so it ends with Far.
 Without the plugin the history stays reachable by the scrollbar and search
 only, panels up or not. Far's own way to scroll (`Ctrl+Alt+Up` and the like)
 moves the console window inside a larger console buffer; under a terminal the
 buffer is the window, so it does nothing.
+
+### The colours of the output
+
+Far keeps its own copy of the output its panels cover, read from the console,
+and the console hands out sixteen colours: text a command wrote in any other
+colour is written back in the nearest of the sixteen when the panels go off,
+before a command, and when Far leaves. (Far knows; it asks the terminal to
+keep the output on a spare page instead, which the console host of Windows 11
+does not have.) A Far colour scheme with colours of its own for the command
+line and the output shows it at once.
+
+farterm has the output with its real colours until Far draws over it. With the
+plugin installed it keeps that screen, and when the output is written back -
+by Far, or by the console host, which sends its own colourless copy of the
+screen after every command - the rows that read as they did get their colours
+again, on the screen and on their way into the history. Where a menu or half
+of the panels lies over a row, the part that shows beside it does too. What it
+will not touch: a row that reads differently (so nothing Far draws for itself
+is ever recoloured), and a block of colour with no text in it in a colour seen
+nowhere under text. After the window changed size the output keeps Far's sixteen
+colours until the next command.
 
 ### What Far reports and farterm uses
 
@@ -313,7 +346,7 @@ make farterm call on a server of the sender's choosing.
 | `src/farterm.rc`, `src/farterm.ico` | The icon and the version information. `tools/make-icon.ps1` draws the icon. |
 | `tests/` | The tests: `unit/` without a window, `ui/` with real windows. |
 | `docs/` | Notes for later: free code signing, standard picture protocols. `conpty-probe.ps1` there shows what a console host does with given sequences on the way through ConPTY. |
-| `far/plugin/` | The Far plugin `farterm.dll`: pictures in Quick View, what the history is to Far. |
+| `far/plugin/` | The Far plugin `farterm.dll`: pictures in Quick View, what the history is to Far, where its clock and key bar are. |
 | `far/patch/` | The optional patch to Far (`far-patch` in the release zip). |
 | `third_party/libvterm` | libvterm 0.3.3, unmodified (MIT licence). |
 
