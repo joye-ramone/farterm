@@ -53,5 +53,9 @@ Things to know before running it:
 `ui/drive.ps1` is the part that drives one window; its header lists the
 commands a test can use. `ui/imgdiff.ps1` compares two screenshots.
 
+The menu and message tests also count the program's windows: farterm draws
+those itself, so there must be one. A Windows menu or message box would be a
+second one, and would wait for a real key.
+
 A new test is an entry in `$tests` in `run.ps1`: a script block that returns
 nothing when it passed, or a text saying what is wrong.

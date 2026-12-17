@@ -58,6 +58,31 @@ struct BarState {
     bool                maximized = false; // the middle window button shows "restore"
 };
 
+// A popup drawn over the grid, by farterm itself: a menu (a column of entries)
+// or a message with buttons. A message keeps the rest of the window dimmed.
+enum class PopupKind { None, Menu, Message };
+
+struct PopupState {
+    PopupKind                 kind = PopupKind::None;
+    std::vector<std::wstring> items;         // the menu's entries, or the message's buttons
+    std::wstring              title;         // message only
+    std::wstring              text;          // message only; may have several lines
+    bool                      error = false; // message only: it reports a failure
+    int                       x = 0;         // menu only: its top left corner, where it fits
+    int                       y = 0;
+    int                       current = 0;   // the entry or button the keyboard is on
+    int                       hot = -1;      // message only: the button under the pointer...
+    bool                      pressed = false; // ...and whether it is being pressed
+};
+
+// Where a popup's parts are, in client pixels.
+struct PopupLayout {
+    RECT              box{};
+    RECT              title{}; // message only, like `text`
+    RECT              text{};
+    std::vector<RECT> items;
+};
+
 // Everything about one frame that is not the terminal's own state.
 struct FrameInfo {
     bool               focused = false;
@@ -90,6 +115,9 @@ struct FrameInfo {
     // Title bar. Drawn in full frames, and on its own when `draw_bar` is set.
     BarState bar;
     bool     draw_bar = false;
+
+    // The menu or message over the grid. Only full frames draw it.
+    const PopupState* popup = nullptr;
 };
 
 // Direct2D / DirectWrite cell-grid renderer bound to one HWND.
@@ -127,6 +155,8 @@ public:
     BarLayout bar_layout(int count, int first, bool find) const;
     // What a point of the client area is on, if it is in the bar.
     BarHit bar_at(int x, int y, int count, int first, bool find) const;
+
+    PopupLayout popup_layout(const PopupState& popup) const;
 
     // The scrollbar is a strip at the right edge, beside the grid.
     int  scrollbar_width() const;
@@ -167,6 +197,11 @@ private:
     void   draw_entry(const std::wstring& text, float x, float y, float w, float h, uint32_t rgb);
     void   draw_scrollbar(const Terminal& term, const FrameInfo& frame);
     void   close_box(const BarLayout& l, int slot, int& x, int& y, int& size) const;
+    void   draw_popup(const PopupState& popup);
+    // Text in the bar's font. A width of 0 means one line of any length.
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> ui_text(const std::wstring& text, float width, float height, bool wrap,
+                                                      bool centred) const;
+    SIZE   ui_text_size(const std::wstring& text, float wrap_width) const;
 
     HWND hwnd_ = nullptr;
     Microsoft::WRL::ComPtr<ID2D1Factory>          d2d_;

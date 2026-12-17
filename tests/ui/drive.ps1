@@ -18,6 +18,10 @@
 #   {CLIPSET:n}   put the text of <Out>_set<n>.txt on the clipboard   (needs -UseClipboard)
 #   {CLIPOUT:n}   print the clipboard's text as "clip<n>: [...]"       (needs -UseClipboard)
 #   {HIT:x:y} {STATE:n} {ICON:n} {CLOSE} {NCMOVE:ht} {NCDOWN:ht} {NCUP:ht} {NCDBL:ht:x:y}
+#   {VK:n}        a plain key, by virtual-key number
+#   {RCLICKPLUS}  right-click the "+" of the title bar, wherever it is: its menu opens
+#   {MENUITEM:n}  click entry n (from 0) of the menu {RCLICKPLUS} opened
+#   {WINDOWS:n}   print the visible windows of the program as "windows<n>: <count> <classes>"
 #
 # The keys are posted, not pressed. {CTRL:vk} and the like therefore reach the
 # program with the right key and modifiers but with the plain key's character:
@@ -66,6 +70,20 @@ public static class W {
     POINT p; p.X = x; p.Y = y; ClientToScreen(h, ref p);
     return (long)(((uint)(ushort)(short)p.Y << 16) | (uint)(ushort)(short)p.X);
   }
+  delegate bool EnumProc(IntPtr h, IntPtr lp);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr lp);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
+  // The visible top-level windows of a process: a stock menu or message box would be one more.
+  public static string Windows(uint pid) {
+    int count = 0; string classes = "";
+    EnumWindows(delegate(IntPtr w, IntPtr lp) {
+      uint owner; GetWindowThreadProcessId(w, out owner);
+      if (owner == pid && IsWindowVisible(w)) { var s = new System.Text.StringBuilder(128); GetClassNameW(w, s, 128); count++; classes += " " + s; }
+      return true; }, IntPtr.Zero);
+    return count + classes;
+  }
+  public static long Hit(IntPtr h, int x, int y) { return (long)SendMessageW(h, 0x84, IntPtr.Zero, (IntPtr)ScreenLParam(h, x, y)); }
   public static string State(IntPtr h) {
     RECT w, c; GetWindowRect(h, out w); GetClientRect(h, out c); POINT o; o.X = 0; o.Y = 0; ClientToScreen(h, ref o);
     return "zoomed=" + IsZoomed(h) + " iconic=" + IsIconic(h) + " window=" + (w.R - w.L) + "x" + (w.B - w.T) + " client=" + c.R + "x" + c.B +
@@ -221,6 +239,18 @@ try {
             elseif ($name -eq 'CLIPOUT') { Start-Sleep -Milliseconds 150; "clip$($arg): [" + ([System.Windows.Forms.Clipboard]::GetText() -replace "`r`n", '<CRLF>') + "]" }
             elseif ($name -eq 'CLIPSET') { [System.Windows.Forms.Clipboard]::SetText([IO.File]::ReadAllText(($Out -replace '\.png$', "_set$arg.txt"))); Start-Sleep -Milliseconds 100 }
             elseif ($name -eq 'HIT') { "hit($arg,$arg2) = " + [W]::SendMessageW($h, 0x84, [IntPtr]::Zero, [IntPtr][W]::ScreenLParam($h, [int]$arg, [int]$arg2)) }
+            elseif ($name -eq 'VK') { [W]::Key($h, [uint32]$arg, $false) }
+            elseif ($name -eq 'WINDOWS') { "windows$($arg): " + [W]::Windows([uint32]$p.Id) }
+            elseif ($name -eq 'RCLICKPLUS') {
+                # The bar ends where a point in the middle of the window stops being "caption";
+                # the tabs and the "+" (as wide as the bar is high) end where "client" does.
+                $cr1 = New-Object W+RECT; [void][W]::GetClientRect($h, [ref]$cr1)
+                $barH = 4; while ($barH -lt 200 -and [W]::Hit($h, [int]($cr1.R / 2), $barH) -eq 2) { $barH++ }
+                $plusEnd = 0; while ($plusEnd -lt $cr1.R -and [W]::Hit($h, $plusEnd, [int]($barH / 2)) -eq 1) { $plusEnd++ }
+                "plus: bar=$barH end=$plusEnd"
+                $rest = "{RCLICK:$($plusEnd - [int]($barH / 2)):$([int]($barH / 2))}" + $rest
+            }
+            elseif ($name -eq 'MENUITEM') { $rest = "{CLICK:$($plusEnd):$($barH + 1 + [int]$arg * $barH + [int]($barH / 2))}" + $rest }
             elseif ($name -eq 'STATE') { "state$($arg): " + [W]::State($h) }
             elseif ($name -eq 'NCMOVE') { [void][W]::PostMessageW($h, 0xA0, [IntPtr][int]$arg, [IntPtr]::Zero); Start-Sleep -Milliseconds 120 }
             elseif ($name -eq 'NCDOWN') { [void][W]::PostMessageW($h, 0xA1, [IntPtr][int]$arg, [IntPtr]::Zero); Start-Sleep -Milliseconds 120 }

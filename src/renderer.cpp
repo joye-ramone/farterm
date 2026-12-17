@@ -531,6 +531,10 @@ void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
     else
         overlay_bitmap_.Reset(); // nothing to show: give the pixels back
 
+    // Over everything else. Not in a frame of a few rows: a message dims what is
+    // under it, and dimming twice what an earlier frame left would darken it more.
+    if (frame.popup && frame.popup->kind != PopupKind::None && !only_rows) draw_popup(*frame.popup);
+
     if (timed_) {
         target_->Flush();
         QueryPerformanceCounter(&t1);

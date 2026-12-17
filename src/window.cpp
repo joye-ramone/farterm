@@ -214,7 +214,8 @@ static void on_paint(App& app) {
     Session&  s = cur(app);
     const int cols = s.term.cols();
     const int rows = s.term.rows();
-    bool      everything = kind == ERROR || kind == NULLREGION;
+    // A menu or a message over the grid is only drawn by a full frame.
+    bool      everything = kind == ERROR || kind == NULLREGION || app.popup.kind != PopupKind::None;
     bool      bar = false;
     if (!everything) {
         // The margins around the grid are only drawn by a full frame; the title
@@ -287,6 +288,7 @@ static void on_paint(App& app) {
         frame.bar.find_failed = app.find_failed;
     }
     frame.draw_bar = bar;
+    frame.popup = app.popup.kind != PopupKind::None ? &app.popup : nullptr;
     app.renderer.paint(s.term, frame);
     EndPaint(app.hwnd, &ps);
 
@@ -430,10 +432,59 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
 
+    // A menu or a message is up: the mouse in the window is its own and typing
+    // goes nowhere. The window can still be moved, sized, minimized and closed.
+    if (app->popup.kind != PopupKind::None) {
+        const bool menu = app->popup.kind == PopupKind::Menu;
+        switch (msg) {
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK:
+        case WM_LBUTTONUP:
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONDBLCLK:
+        case WM_RBUTTONUP:
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONDBLCLK:
+        case WM_MBUTTONUP:
+            popup_mouse(*app, msg, wp, lp);
+            return 0;
+        case WM_MOUSEWHEEL:
+        case WM_CHAR:
+        case WM_SYSCHAR:
+            return 0;
+        case WM_NCLBUTTONDOWN: // a menu goes as soon as something else is clicked or the window is left
+        case WM_NCLBUTTONDBLCLK:
+        case WM_NCRBUTTONDOWN:
+        case WM_KILLFOCUS:
+            if (menu) close_popup(*app);
+            break;
+        case WM_MOUSELEAVE:
+            popup_pointer_left(*app);
+            break;
+        case WM_CAPTURECHANGED:
+            if (reinterpret_cast<HWND>(lp) != hwnd) popup_pointer_left(*app);
+            break;
+        default: break;
+        }
+    }
+
     switch (msg) {
     case kMsgPtyData:
         if (Session* s = find_session(*app, static_cast<uint64_t>(lp))) drain_pty(*app, *s);
         return 0;
+
+    case WM_CLOSE:
+        // Asked for in the ini file: a window with several tabs is not closed by one click.
+        if (app->popup.kind == PopupKind::Message && app->popup_action == PopupAction::CloseWindow &&
+            app->popup.items.size() > 1)
+            return 0; // the question is on the screen already
+        if (app->cfg.confirm_close && app->tabs.size() > 1) {
+            show_message(*app, L"farterm", L"Close all " + std::to_wstring(app->tabs.size()) + L" tabs?",
+                         {L"Yes", L"No"}, false, PopupAction::CloseWindow);
+            return 0;
+        }
+        break;
 
     case kMsgChildExit:
         if (Session* s = find_session(*app, static_cast<uint64_t>(lp))) {
@@ -620,8 +671,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (GET_Y_LPARAM(lp) < app->renderer.top_inset()) {
-            if (bar_hit(*app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)).part == BarPart::New)
-                show_profile_menu(*app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (bar_hit(*app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)).part == BarPart::New) show_profile_menu(*app);
             return 0;
         }
         forward_button(*app, 3, false, lp);

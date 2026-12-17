@@ -102,6 +102,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
     const UINT dpi = GetDpiForWindow(app.hwnd);
     if (!app.renderer.init(app.hwnd, app.cfg.font_family, app.cfg.font_pt, dpi)) {
+        // The one message farterm cannot draw itself: there is nothing to draw with.
         MessageBoxW(nullptr, L"Direct2D / DirectWrite initialisation failed.", L"farterm", MB_ICONERROR);
         return 1;
     }
@@ -132,7 +133,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         for (const std::wstring& name : app.cfg.open)
             if (const TabProfile* profile = find_profile(app.cfg, name)) open_tab(app, profile->command, profile->name);
     if (app.tabs.empty()) open_tab(app, app.command, std::wstring());
-    if (app.tabs.empty()) return 1;
+    // Nothing could be started. The message that says so is shown over an empty
+    // tab, and the window goes when the message is answered.
+    const bool nothing_started = app.tabs.empty();
+    if (nothing_started) {
+        if (!open_empty_tab(app)) return 1;
+        app.popup_action = PopupAction::CloseWindow;
+    }
     app.active = 0;
 
     app.perf.init();
@@ -146,19 +153,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     update_title(app);
     update_icon(app);
 
-    // Until now the window ignored its tabs' messages, and one may have gone by
-    // (a message box about a tab that did not start runs a message loop). A tab
-    // posts only one "output is waiting" at a time, so a lost one would leave it
-    // silent for good: ask every tab once.
-    for (const auto& s : app.tabs) {
-        PostMessageW(app.hwnd, kMsgPtyData, 0, static_cast<LPARAM>(s->id));
-        if (s->pty.exited()) PostMessageW(app.hwnd, kMsgChildExit, 0, static_cast<LPARAM>(s->id));
-    }
+    // The tabs' messages posted so far are still in the queue: nothing has run a
+    // message loop yet, so none was handed to the window before it was ready.
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    return static_cast<int>(msg.wParam);
+    return nothing_started ? 1 : static_cast<int>(msg.wParam);
 }

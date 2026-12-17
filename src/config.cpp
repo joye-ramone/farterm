@@ -121,6 +121,8 @@ void apply(Config& cfg, const std::wstring& section, const std::wstring& name, c
     } else if (section == L"tabs") {
         if (key == L"new") {
             cfg.new_tab = value;
+        } else if (key == L"confirm_close") {
+            parse_bool(value, cfg.confirm_close);
         } else if (key == L"open") {
             cfg.open.clear();
             for (size_t pos = 0; pos <= value.size();) {

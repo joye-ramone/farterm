@@ -126,8 +126,7 @@ void open_tab(App& app, const std::wstring& command, const std::wstring& name, c
     if (!s->term.init(cols, rows, app.cfg.term, pty_write, s.get()) ||
         !s->pty.start(command.c_str(), dir.c_str(), cols, rows, app.hwnd, kMsgPtyData, kMsgChildExit,
                       static_cast<LPARAM>(s->id))) {
-        const std::wstring text = L"Could not start:\n\n" + command;
-        MessageBoxW(app.hwnd, text.c_str(), L"farterm", MB_ICONERROR);
+        show_start_error(app, command);
         return;
     }
 
@@ -148,25 +147,34 @@ void open_tab(App& app, const std::wstring& command, const std::wstring& name, c
     update_progress(app);
 }
 
+// A tab with no program in it. Only for a window that could start nothing:
+// the message that says so has to be shown over something.
+bool open_empty_tab(App& app) {
+    int cols, rows;
+    grid_size(app, cols, rows);
+    auto s = std::make_unique<Session>();
+    s->id = app.next_session_id++;
+    if (!s->term.init(cols, rows, app.cfg.term, pty_write, s.get())) return false;
+    app.tabs.push_back(std::move(s));
+    app.active = static_cast<int>(app.tabs.size()) - 1;
+    return true;
+}
+
 void new_tab(App& app) {
     open_tab(app, app.new_command, app.new_name, new_tab_dir(app));
 }
 
-// Right-click on the "+": a menu of the configured profiles.
-void show_profile_menu(App& app, int x, int y) {
-    const std::vector<TabProfile>& profiles = app.cfg.profiles;
-    if (profiles.empty()) return;
-    const HMENU menu = CreatePopupMenu();
-    if (!menu) return;
-    for (size_t i = 0; i < profiles.size(); ++i) AppendMenuW(menu, MF_STRING, i + 1, profiles[i].name.c_str());
-    POINT pt{x, y};
-    ClientToScreen(app.hwnd, &pt);
-    // The menu runs its own message loop: output keeps arriving, tabs may close.
-    const int chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, app.hwnd, nullptr);
-    DestroyMenu(menu);
-    if (!app.ready || chosen < 1 || static_cast<size_t>(chosen) > profiles.size()) return;
-    const TabProfile& profile = profiles[static_cast<size_t>(chosen) - 1];
+void open_profile(App& app, int index) {
+    if (index < 0 || static_cast<size_t>(index) >= app.cfg.profiles.size()) return;
+    const TabProfile& profile = app.cfg.profiles[static_cast<size_t>(index)];
     open_tab(app, profile.command, profile.name, new_tab_dir(app));
+}
+
+// Right-click on the "+": a menu of the configured profiles, hanging from it.
+void show_profile_menu(App& app) {
+    std::vector<std::wstring> names;
+    for (const TabProfile& profile : app.cfg.profiles) names.push_back(profile.name);
+    show_menu(app, std::move(names), bar_layout(app).new_x, app.renderer.top_inset(), PopupAction::OpenProfile);
 }
 
 void switch_tab(App& app, int index) {

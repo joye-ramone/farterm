@@ -29,7 +29,8 @@ That sets the priorities:
   development machine a cursor move in a Far panel reaches the screen about
   1.5 ms after the key (median), of which drawing is about 0.2 ms.
 - **Its own look everywhere.** The window has no Win32 caption; the bar with the
-  tabs and the window buttons is drawn by farterm in one flat style.
+  tabs and the window buttons, the menu and the messages are drawn by farterm
+  in one flat style.
 - **Small.** No frameworks; the only third-party code is libvterm.
 
 It is developed and tested on Windows 11 with the console host that ships with
@@ -155,7 +156,9 @@ new  = cmd
 ```
 
 The example file lists every key with its default: window size in cells,
-history length, cursor blink, copy on select, the 16 colours.
+history length, cursor blink, copy on select, the 16 colours, and
+`confirm_close` in `[tabs]`, which makes closing a window with several tabs
+ask first.
 
 ### Keys
 
@@ -182,12 +185,22 @@ it.
 - Right-click copies the selection, or pastes if there is none
   (`Shift`+right-click under Far).
 - The bar: drag a tab to move it, double-click it to name it, middle-click or
-  its cross to close it. Right-click the "+" for a menu of the profiles. The
-  bare part of the bar moves the window; a double-click there maximizes it.
+  its cross to close it. The bare part of the bar moves the window; a
+  double-click there maximizes it.
+- Right-click the "+" for a menu of the profiles. Click an entry, or use the
+  arrow keys and `Enter`; `Esc` or a click elsewhere puts the menu away.
 - The strip at the right edge is the scrollbar.
 - The wheel scrolls the history. A program that asked for the mouse gets the
   wheel itself (Far, vim); a full-screen program that did not (`less`, `man`)
   gets it as arrow keys.
+
+### Messages
+
+A message - a program could not be started, or the question before closing -
+is drawn in the window, which goes dark and waits for the answer. `Enter`
+presses the outlined button; `Tab` and the arrow keys move the outline; `Esc`
+stands for the last button; the first letter of a button presses it. Or click.
+`Ctrl+C` copies the message's title and text.
 
 ## Far Manager
 
@@ -265,6 +278,7 @@ make farterm call on a server of the sender's choosing.
 | `src/terminal.*` | Screen state (libvterm), farterm's own compact history, re-wrap on resize, search, the `OSC` extensions. |
 | `src/renderer.*` | Direct2D drawing: fonts, the cell grid, the scrollbar, the picture. |
 | `src/bar.cpp` | The title bar: where its parts are and how they are drawn. |
+| `src/popup.cpp` | farterm's own menu and messages: layout, drawing, keys and mouse. |
 | `src/boxdraw.cpp` | Box and block characters as rectangles. |
 | `src/image.*` | Path checks and WIC decoding on the thread pool. |
 | `src/config.*` | The ini file. |
@@ -317,8 +331,11 @@ summary of draw and key-to-frame times there when the window closes.
 
 - One window; tabs cannot be moved between windows.
 - No clickable links.
-- The "+" profile menu and the error message box are standard Windows ones.
-- Closing a tab or the window does not ask first, even if a program is running.
+- The menu and the messages are part of the window: they cannot reach past its
+  edge. One message is still a Windows message box: Direct2D could not be
+  started, so there is nothing to draw with.
+- Closing a tab does not ask first, even if a program is running. Closing the
+  window asks only with `confirm_close` on, and only when it has several tabs.
 - Command marks (`OSC 133`) are not used. Synchronized output (`CSI ?2026`)
   cannot be: the console host passes the two brackets on ahead of the text they
   enclose.

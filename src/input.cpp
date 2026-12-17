@@ -71,7 +71,7 @@ static std::wstring selection_text(App& app) {
     return out;
 }
 
-static void set_clipboard(HWND hwnd, const std::wstring& text) {
+void set_clipboard(HWND hwnd, const std::wstring& text) {
     if (!OpenClipboard(hwnd)) return;
     EmptyClipboard();
     const size_t  bytes = (text.size() + 1) * sizeof(wchar_t);
@@ -202,6 +202,14 @@ void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp) {
     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+
+    // A menu or a message is up: the keys are its own.
+    if (app.popup.kind != PopupKind::None) {
+        if (!down) return;
+        app.swallow_up_vk = vk; // the popup may go with this key; its release is not the application's
+        if (vk != VK_PACKET) popup_key(app, vk, ctrl, shift);
+        return;
+    }
 
     // A name or a search text is being typed in the bar: the keys are its own.
     if (app.entry != Entry::None) {

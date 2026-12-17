@@ -31,17 +31,18 @@ $esc = [char]27
 function Write-File([string]$Name, [string]$Text) { [IO.File]::WriteAllText("$WorkDir\$Name", $Text, $utf8) }
 
 # A configuration file: the profiles (name = command line) and the tabs opened at start.
-function New-Ini([string]$Name, [string[]]$Profiles, [string]$Open) {
+function New-Ini([string]$Name, [string[]]$Profiles, [string]$Open, [string]$Tabs = '') {
     $first = ($Profiles[0] -split '=')[0].Trim()
-    Write-File $Name ("[cursor]`r`nblink = no`r`n[profiles]`r`n" + ($Profiles -join "`r`n") + "`r`n[tabs]`r`nopen = $Open`r`nnew = $first`r`n")
+    Write-File $Name ("[cursor]`r`nblink = no`r`n[profiles]`r`n" + ($Profiles -join "`r`n") + "`r`n[tabs]`r`nopen = $Open`r`nnew = $first`r`n$Tabs`r`n")
     "$WorkDir\$Name"
 }
 
 # Runs one window. Returns the driver's output lines.
-function Invoke-Drive([string]$Name, [string]$Ini, [string]$Type, [int]$StartWaitMs = 2000, [switch]$Clip) {
+function Invoke-Drive([string]$Name, [string]$Ini, [string]$Type, [int]$StartWaitMs = 2000, [switch]$Clip, [string]$ChildArgs = '') {
     Write-File "${Name}_set1.txt" 'MARKER-nothing-was-copied'
     $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PSScriptRoot\drive.ps1", '-Exe', $Exe, '-WorkDir', $WorkDir,
            '-Type', $Type, '-Out', "$WorkDir\$Name.png", '-StartWaitMs', $StartWaitMs)
+    if ($ChildArgs) { $a += @('-ChildArgs', $ChildArgs) }
     if ($Clip) { $a = @('-STA') + $a + @('-UseClipboard') }
     $env:FARTERM_CONFIG = $Ini
     try { & powershell @a 2>&1 | ForEach-Object { "$_" } } finally { $env:FARTERM_CONFIG = $null }
@@ -199,6 +200,76 @@ $tests['closing the last tab ends the program'] = {
     $r = Invoke-Drive 'exit' $ini '{CLIENT:1089:595}{SLEEP:500}exit{ENTER}{SLEEP:1200}'
     $script:last = $r
     if (-not ($r -match 'process exited')) { return 'farterm is still running: ' + ($r -join ' | ') }
+}
+
+# farterm's own menu and messages. A stock menu or message box would be a
+# second window of the program, and would wait for a real key or click.
+$menuProfiles = @('c = cmd.exe /k prompt $G', 'two = cmd.exe /k echo MENU-TWO-OPENED', 'bad = no-such-program-farterm-test.exe')
+
+$tests['menu: arrow keys and Enter open a profile'] = {
+    $ini = New-Ini 'menu.ini' $menuProfiles 'c'
+    $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}{RCLICKPLUS}{SLEEP:300}{SHOT:2}{WINDOWS:1}{DOWN}{DOWN}{ENTER}{SLEEP:1200}' + $select + '1}'
+    $r = Invoke-Drive 'menukeys' $ini $t -Clip
+    $script:last = $r
+    if (-not ($r -match '^windows1: 1 ')) { return 'the menu is not drawn in the window: ' + (($r -match '^windows') -join ' | ') }
+    if (-not (Test-Images "$WorkDir\menukeys_s1.png" "$WorkDir\menukeys_s2.png")) { return 'the right-click on "+" drew nothing' }
+    $text = (Get-Clip $r 1) -join "`n"
+    if ($text -notmatch 'MENU-TWO-OPENED') { return "the second profile did not open: [$text]" }
+}
+
+$tests['menu: a click picks, a click elsewhere puts it away'] = {
+    $ini = New-Ini 'menu.ini' $menuProfiles 'c'
+    $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}{RCLICKPLUS}{SLEEP:300}{CLICK:600:400}{SLEEP:300}{SHOT:2}' +
+         '{RCLICKPLUS}{SLEEP:300}{MENUITEM:1}{SLEEP:1200}' + $select + '1}'
+    $r = Invoke-Drive 'menumouse' $ini $t -Clip
+    $script:last = $r
+    $bad = Test-Images "$WorkDir\menumouse_s1.png" "$WorkDir\menumouse_s2.png"
+    if ($bad) { return "the click elsewhere left something on the screen: $bad" }
+    $text = (Get-Clip $r 1) -join "`n"
+    if ($text -notmatch 'MENU-TWO-OPENED') { return "the click on the second entry did not open it: [$text]" }
+}
+
+$tests['message: a program that cannot start'] = {
+    $ini = New-Ini 'menu.ini' $menuProfiles 'c'
+    $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}{RCLICKPLUS}{SLEEP:300}{MENUITEM:2}{SLEEP:600}{SHOT:2}{WINDOWS:1}xyz{SLEEP:300}{CLIPSET:1}{CTRL:67}{CLIPOUT:2}{SHOT:3}' +
+         '{ESC}{SLEEP:400}{SHOT:4}xyz{SLEEP:300}' + $select + '1}'
+    $r = Invoke-Drive 'message' $ini $t -Clip
+    $script:last = $r
+    if (-not ($r -match '^windows1: 1 ')) { return 'the message is not drawn in the window: ' + (($r -match '^windows') -join ' | ') }
+    if (-not (Test-Images "$WorkDir\message_s1.png" "$WorkDir\message_s2.png")) { return 'no message was drawn' }
+    $bad = Test-Images "$WorkDir\message_s2.png" "$WorkDir\message_s3.png"
+    if ($bad) { return "typing or copying changed the screen under the message: $bad" }
+    $copied = (Get-Clip $r 2) -join '|'
+    if ($copied -ne 'Could not start||no-such-program-farterm-test.exe') { return "Ctrl+C on the message copied: [$copied]" }
+    $bad = Test-Images "$WorkDir\message_s1.png" "$WorkDir\message_s4.png"
+    if ($bad) { return "Esc did not leave the screen as it was: $bad" }
+    $text = (Get-Clip $r 1) -join "`n"
+    if ($text -notmatch 'xyz' -or $text -match 'xyzxyz') { return "typing after the message: [$text]" }
+}
+
+$tests['message: closing a window with two tabs asks first'] = {
+    $ini = New-Ini 'confirm.ini' @('c = cmd.exe /k prompt $G') 'c, c' 'confirm_close = yes'
+    $t = '{CLIENT:1089:595}{SLEEP:800}{SHOT:1}{CLOSE}{SHOT:2}{WINDOWS:1}{VK:78}{SLEEP:300}{SHOT:3}{CLOSE}{TAB}{ENTER}{SLEEP:300}{SHOT:4}' +
+         'echo still-here{ENTER}{SLEEP:400}' + $select + '1}{CLOSE}{ENTER}{SLEEP:1200}'
+    $r = Invoke-Drive 'confirm' $ini $t -Clip
+    $script:last = $r
+    if (-not ($r -match '^windows1: 1 ')) { return 'the question is not drawn in the window: ' + (($r -match '^windows') -join ' | ') }
+    if (-not (Test-Images "$WorkDir\confirm_s1.png" "$WorkDir\confirm_s2.png")) { return 'no question was drawn' }
+    $bad = Test-Images "$WorkDir\confirm_s1.png" "$WorkDir\confirm_s3.png"
+    if ($bad) { return "the N key did not take the question away: $bad" }
+    $bad = Test-Images "$WorkDir\confirm_s1.png" "$WorkDir\confirm_s4.png"
+    if ($bad) { return "Tab and Enter did not take the question away: $bad" }
+    $text = (Get-Clip $r 1) -join "`n"
+    if ($text -notmatch 'still-here') { return "the window did not stay usable: [$text]" }
+    if (-not ($r -match 'process exited')) { return 'Enter on the question did not close the window: ' + ($r -join ' | ') }
+}
+
+$tests['message: nothing could be started'] = {
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
+    $r = Invoke-Drive 'nostart' $ini '{SLEEP:300}{SHOT:1}{WINDOWS:1}{ENTER}{SLEEP:1000}' -ChildArgs 'no-such-program-farterm-test.exe'
+    $script:last = $r
+    if (-not ($r -match '^windows1: 1 ')) { return 'no window with the message: ' + ($r -join ' | ') }
+    if (-not ($r -match 'process exited')) { return 'Enter on the message did not close the window: ' + ($r -join ' | ') }
 }
 
 $tests['far: picture under a dialog repaints the same'] = {

@@ -18,6 +18,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -177,6 +178,13 @@ struct Perf {
     }
 };
 
+// What choosing a popup's entry or button does.
+enum class PopupAction {
+    None,        // a message that only tells something
+    OpenProfile, // a menu of the profiles: the entry is the tab to open
+    CloseWindow, // the first button closes the window
+};
+
 // What is being typed into the title bar, if anything. While it is, the
 // keyboard belongs to the bar and nothing reaches the application.
 enum class Entry { None, Rename, Find };
@@ -215,6 +223,11 @@ struct App {
     bool scroll_hot = false;  // the pointer is on the scrollbar
     bool scroll_drag = false; // the thumb is being dragged...
     int  scroll_grab = 0;     // ...by this point of it, measured from its top
+
+    // The menu or message shown over the grid, if any. While one is, the
+    // keyboard and the mouse in the window are its own.
+    PopupState  popup;
+    PopupAction popup_action = PopupAction::None;
 
     Entry        entry = Entry::None;
     std::wstring entry_text;
@@ -276,6 +289,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 // input.cpp - keyboard, mouse, selection and clipboard
 void sel_range(const Selection& s, int& r0, int& c0, int& r1, int& c1);
 void clear_selection(App& app);
+void set_clipboard(HWND hwnd, const std::wstring& text);
 void copy_selection(App& app, bool keep);
 void send_char(App& app, wchar_t ch);
 void paste(App& app);
@@ -295,6 +309,16 @@ void start_find(App& app);
 void entry_char(App& app, wchar_t ch);
 void entry_key(App& app, UINT vk, bool ctrl, bool shift, const wchar_t* chars, int count);
 
+// popup.cpp - farterm's own menu and messages
+void show_menu(App& app, std::vector<std::wstring> items, int x, int y, PopupAction action);
+void show_message(App& app, const std::wstring& title, const std::wstring& text, std::vector<std::wstring> buttons,
+                  bool error, PopupAction action);
+void show_start_error(App& app, const std::wstring& command);
+void close_popup(App& app);
+void popup_key(App& app, UINT vk, bool ctrl, bool shift);
+void popup_mouse(App& app, UINT msg, WPARAM wp, LPARAM lp);
+void popup_pointer_left(App& app);
+
 // overlay.cpp - the picture over the cells
 void clear_overlay(App& app, Session& s);
 void request_decode(App& app, Session& s);
@@ -310,7 +334,9 @@ void move_tab(App& app, int from, int to);
 void update_icon(App& app);
 void update_progress(App& app);
 void open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir = std::wstring());
+bool open_empty_tab(App& app);
+void open_profile(App& app, int index);
 void new_tab(App& app);
-void show_profile_menu(App& app, int x, int y);
+void show_profile_menu(App& app);
 void switch_tab(App& app, int index);
 void close_tab(App& app, int index);
