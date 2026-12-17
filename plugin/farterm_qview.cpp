@@ -1,0 +1,181 @@
+// FarTermQView - Far Manager plugin: shows pictures in the Quick View panel
+// (Ctrl+Q) when Far runs inside farterm.
+//
+// It draws nothing itself. Whenever the Quick View panel holds an image file,
+// it tells the terminal which file and which cells:
+//
+//     OSC 9999 ; img ; col ; row ; cols ; rows ; path ST
+//     OSC 9999 ; clr ST
+//
+// The terminal lays the picture over those cells and takes it away wherever Far
+// later draws something else there, so dialogs, menus, Ctrl+O and the viewer
+// need no handling here.
+
+#include <plugin.hpp>
+
+#include <initguid.h>
+
+#include <string>
+
+// {FB6B119A-37A3-4808-99C0-F2717334C0AF}
+DEFINE_GUID(kPluginGuid, 0xfb6b119a, 0x37a3, 0x4808, 0x99, 0xc0, 0xf2, 0x71, 0x73, 0x34, 0xc0, 0xaf);
+
+namespace {
+
+PluginStartupInfo g_far{};
+bool              g_enabled = false; // running inside farterm
+bool              g_queued = false;  // an evaluation is waiting in Far's queue
+bool              g_force = false;   // send even if nothing seems to have changed
+std::wstring      g_shown;           // the request the terminal has now; empty = no image
+
+// Formats WIC can open on a stock Windows 11 (some through Store codecs).
+const wchar_t* const kImageExtensions[] = {
+    L".png", L".jpg",  L".jpeg", L".jpe",  L".jfif", L".bmp", L".dib", L".gif", L".tif",
+    L".tiff", L".ico", L".webp", L".heic", L".heif", L".avif", L".jxr", L".wdp", L".dds",
+};
+
+bool is_image_name(const std::wstring& path) {
+    const size_t dot = path.find_last_of(L".\\/");
+    if (dot == std::wstring::npos || path[dot] != L'.') return false;
+    for (const wchar_t* ext : kImageExtensions)
+        if (lstrcmpiW(path.c_str() + dot, ext) == 0) return true;
+    return false;
+}
+
+// A control character in the name would end the sequence early and let the rest
+// of the name be read as terminal commands. Such a file is simply not shown.
+bool is_safe_for_osc(const std::wstring& path) {
+    for (const wchar_t ch : path)
+        if (ch < 0x20 || (ch >= 0x7F && ch <= 0x9F)) return false;
+    return true;
+}
+
+void send(const std::wstring& body) {
+    const HANDLE out = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                   OPEN_EXISTING, 0, nullptr);
+    if (out == INVALID_HANDLE_VALUE) return;
+    DWORD mode = 0;
+    if (GetConsoleMode(out, &mode)) {
+        const bool had_vt = (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
+        if (had_vt || SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) {
+            const std::wstring seq = L"\x1b]9999;" + body + L"\x1b\\";
+            DWORD              written = 0;
+            WriteConsoleW(out, seq.data(), static_cast<DWORD>(seq.size()), &written, nullptr);
+            if (!had_vt) SetConsoleMode(out, mode);
+        }
+    }
+    CloseHandle(out);
+}
+
+// The request that matches what Far shows right now; empty for "no image".
+// Returns false if this is not the moment to decide (something is on top of the
+// panels), in which case the terminal keeps what it has.
+bool wanted_request(std::wstring& request) {
+    request.clear();
+
+    WindowType window{};
+    window.StructSize = sizeof(window);
+    if (!g_far.AdvControl(&kPluginGuid, ACTL_GETWINDOWTYPE, 0, &window) || window.Type != WTYPE_PANELS) return false;
+
+    for (const HANDLE panel : {PANEL_ACTIVE, PANEL_PASSIVE}) {
+        PanelInfo info{};
+        info.StructSize = sizeof(info);
+        if (!g_far.PanelControl(panel, FCTL_GETPANELINFO, 0, &info)) continue;
+        if (info.PanelType != PTYPE_QVIEWPANEL || !(info.Flags & PFLAGS_VISIBLE)) continue;
+
+        // With the panels on top, "the current viewer" is the Quick View one.
+        // It does not exist while the panel shows a folder summary.
+        const intptr_t size = g_far.ViewerControl(-1, VCTL_GETFILENAME, 0, nullptr);
+        if (size <= 1) return true;
+        std::wstring path(static_cast<size_t>(size), L'\0');
+        g_far.ViewerControl(-1, VCTL_GETFILENAME, size, path.data());
+        path.resize(static_cast<size_t>(size) - 1);
+        if (!is_image_name(path) || !is_safe_for_osc(path)) return true;
+
+        // Far gives the viewer the panel minus its frame and the three status rows.
+        const int col = info.PanelRect.left + 1;
+        const int row = info.PanelRect.top + 1;
+        const int cols = info.PanelRect.right - info.PanelRect.left - 1;
+        const int rows = info.PanelRect.bottom - info.PanelRect.top - 3;
+        if (col < 0 || row < 0 || cols < 2 || rows < 1) return true;
+
+        request = L"img;" + std::to_wstring(col) + L';' + std::to_wstring(row) + L';' + std::to_wstring(cols) + L';' +
+                  std::to_wstring(rows) + L';' + path;
+        return true;
+    }
+    return true;
+}
+
+void evaluate() {
+    std::wstring request;
+    if (!wanted_request(request)) return;
+    const bool force = g_force;
+    g_force = false;
+    if (request == g_shown && !(force && !request.empty())) return;
+    send(request.empty() ? std::wstring(L"clr") : request);
+    g_shown = request;
+}
+
+// Events arrive in the middle of whatever Far is doing. Ask to be called back
+// once it is idle again, when the panels are in their final state.
+void evaluate_later() {
+    if (!g_enabled || g_queued) return;
+    g_queued = true;
+    g_far.AdvControl(&kPluginGuid, ACTL_SYNCHRO, 0, nullptr);
+}
+
+} // namespace
+
+void WINAPI GetGlobalInfoW(GlobalInfo* info) {
+    info->StructSize = sizeof(GlobalInfo);
+    info->MinFarVersion = FARMANAGERVERSION;
+    info->Version = MAKEFARVERSION(0, 1, 0, 0, VS_RELEASE);
+    info->Guid = kPluginGuid;
+    info->Title = L"FarTermQView";
+    info->Description = L"Pictures in the Quick View panel when Far runs in farterm";
+    info->Author = L"farterm";
+}
+
+void WINAPI SetStartupInfoW(const PluginStartupInfo* info) {
+    g_far = *info;
+    wchar_t value[8];
+    g_enabled = GetEnvironmentVariableW(L"FARTERM", value, 8) > 0;
+}
+
+void WINAPI GetPluginInfoW(PluginInfo* info) {
+    info->StructSize = sizeof(PluginInfo);
+    info->Flags = PF_PRELOAD; // no menu entry: it has to be loaded to see the events
+}
+
+// A file was loaded into a viewer, or a viewer went away.
+intptr_t WINAPI ProcessViewerEventW(const ProcessViewerEventInfo* info) {
+    if (info->Event == VE_READ) g_force = true; // same name, maybe new contents
+    if (info->Event == VE_READ || info->Event == VE_CLOSE) evaluate_later();
+    return 0;
+}
+
+// Panels can also change without any viewer event: swapped, resized, hidden.
+// Those all start with input, so look again after each key, click or resize.
+intptr_t WINAPI ProcessConsoleInputW(ProcessConsoleInputInfo* info) {
+    const INPUT_RECORD& rec = info->Rec;
+    if (rec.EventType == WINDOW_BUFFER_SIZE_EVENT) {
+        g_force = true; // the terminal drops its image when the grid changes
+        evaluate_later();
+    } else if ((rec.EventType == KEY_EVENT && rec.Event.KeyEvent.bKeyDown) ||
+               (rec.EventType == MOUSE_EVENT && rec.Event.MouseEvent.dwEventFlags != MOUSE_MOVED)) {
+        evaluate_later();
+    }
+    return 0; // never consumes input
+}
+
+intptr_t WINAPI ProcessSynchroEventW(const ProcessSynchroEventInfo* info) {
+    if (info->Event == SE_COMMONSYNCHRO) {
+        g_queued = false;
+        evaluate();
+    }
+    return 0;
+}
+
+void WINAPI ExitFARW(const ExitInfo*) {
+    if (g_enabled && !g_shown.empty()) send(L"clr");
+}

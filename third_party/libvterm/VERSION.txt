@@ -1,0 +1,1 @@
+neovim/libvterm @ 934bc2fbf21800ac3458a499df8820ca5fb45fd3 (2025-11-20), unmodified

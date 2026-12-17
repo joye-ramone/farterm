@@ -1,0 +1,159 @@
+#include "image.h"
+
+#include <objbase.h>
+#include <wincodec.h>
+#include <winioctl.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+#include <memory>
+
+using Microsoft::WRL::ComPtr;
+
+namespace {
+
+constexpr size_t    kMaxPathChars = 1024;
+constexpr LONGLONG  kMaxFileBytes = 256ll * 1024 * 1024;
+constexpr UINT      kMaxSourceSide = 32768;
+constexpr ULONGLONG kMaxSourcePixels = 160ull * 1000 * 1000;
+
+struct Job {
+    HWND         hwnd = nullptr;
+    UINT         msg = 0;
+    uint64_t     id = 0;
+    std::wstring path;
+    int          max_width = 0;
+    int          max_height = 0;
+};
+
+// Opens the file for reading only if it really is an ordinary disk file.
+HANDLE open_ordinary_file(const std::wstring& requested) {
+    // Normalise ("..", "/", trailing dots) and switch to the \\?\ form: that
+    // lifts the MAX_PATH limit and turns off the DOS device names (CON, NUL...).
+    wchar_t     full[kMaxPathChars + 8];
+    const DWORD n = GetFullPathNameW(requested.c_str(), static_cast<DWORD>(std::size(full)), full, nullptr);
+    if (n < 4 || n >= std::size(full) || full[1] != L':' || full[2] != L'\\') return INVALID_HANDLE_VALUE;
+    const std::wstring path = std::wstring(L"\\\\?\\") + full;
+
+    // Look at the name itself first, without following a link: a symlink or
+    // junction could point at a network share, which the path check exists to
+    // prevent. Other reparse points (cloud placeholders, dedup) are fine.
+    {
+        const HANDLE probe = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (probe == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
+        FILE_ATTRIBUTE_TAG_INFO info{};
+        const bool known = GetFileInformationByHandleEx(probe, FileAttributeTagInfo, &info, sizeof(info)) != FALSE;
+        CloseHandle(probe);
+        if (!known || (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return INVALID_HANDLE_VALUE;
+        if ((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+            (info.ReparseTag == IO_REPARSE_TAG_SYMLINK || info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT))
+            return INVALID_HANDLE_VALUE;
+    }
+
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
+
+    LARGE_INTEGER size{};
+    if (GetFileType(file) != FILE_TYPE_DISK || !GetFileSizeEx(file, &size) || size.QuadPart <= 0 ||
+        size.QuadPart > kMaxFileBytes) {
+        CloseHandle(file);
+        return INVALID_HANDLE_VALUE;
+    }
+    return file;
+}
+
+bool decode(const Job& job, DecodedImage& out) {
+    const HANDLE file = open_ordinary_file(job.path);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    const auto close_file = [file](void*) { CloseHandle(file); };
+    const std::unique_ptr<void, decltype(close_file)> file_guard(file, close_file);
+
+    ComPtr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
+        return false;
+
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromFileHandle(reinterpret_cast<ULONG_PTR>(file), nullptr,
+                                                    WICDecodeMetadataCacheOnDemand, &decoder)))
+        return false;
+
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame))) return false; // first frame only (GIF, ICO, TIFF)
+
+    UINT w = 0;
+    UINT h = 0;
+    if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0) return false;
+    if (w > kMaxSourceSide || h > kMaxSourceSide || static_cast<ULONGLONG>(w) * h > kMaxSourcePixels) return false;
+
+    // Convert to 32bpp PBGRA before scaling: IWICBitmapScaler rejects several
+    // indexed, greyscale and 16-bit source formats.
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(factory->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0,
+                                     WICBitmapPaletteTypeMedianCut)))
+        return false;
+
+    ComPtr<IWICBitmapSource> source = converter;
+    const double scale = std::min({1.0, static_cast<double>(job.max_width) / w, static_cast<double>(job.max_height) / h});
+    if (scale < 1.0) {
+        const UINT nw = std::max<UINT>(1, static_cast<UINT>(std::lround(w * scale)));
+        const UINT nh = std::max<UINT>(1, static_cast<UINT>(std::lround(h * scale)));
+        ComPtr<IWICBitmapScaler> scaler;
+        if (FAILED(factory->CreateBitmapScaler(&scaler)) ||
+            FAILED(scaler->Initialize(converter.Get(), nw, nh, WICBitmapInterpolationModeFant)))
+            return false;
+        source = scaler;
+        w = nw;
+        h = nh;
+    }
+
+    out.width = static_cast<int>(w);
+    out.height = static_cast<int>(h);
+    out.bgra.resize(static_cast<size_t>(w) * h * 4);
+    return SUCCEEDED(source->CopyPixels(nullptr, w * 4, static_cast<UINT>(out.bgra.size()), out.bgra.data()));
+}
+
+void CALLBACK decode_callback(PTP_CALLBACK_INSTANCE, void* context) {
+    const std::unique_ptr<Job> job(static_cast<Job*>(context));
+    auto*                      result = new DecodedImage;
+    result->id = job->id;
+
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    result->ok = decode(*job, *result); // every COM pointer is released before CoUninitialize
+    if (SUCCEEDED(com)) CoUninitialize();
+    if (!result->ok) result->bgra.clear();
+
+    if (!PostMessageW(job->hwnd, job->msg, 0, reinterpret_cast<LPARAM>(result))) delete result;
+}
+
+} // namespace
+
+bool is_allowed_image_path(const std::wstring& path) {
+    if (path.size() < 4 || path.size() > kMaxPathChars) return false;
+    const wchar_t drive = path[0];
+    if (!((drive >= L'A' && drive <= L'Z') || (drive >= L'a' && drive <= L'z'))) return false;
+    if (path[1] != L':' || (path[2] != L'\\' && path[2] != L'/')) return false;
+    for (size_t i = 2; i < path.size(); ++i) {
+        const wchar_t ch = path[i];
+        if (ch < 32 || ch == L':' || ch == L'<' || ch == L'>' || ch == L'"' || ch == L'|' || ch == L'?' || ch == L'*')
+            return false;
+    }
+    const wchar_t root[] = {drive, L':', L'\\', L'\0'};
+    const UINT    type = GetDriveTypeW(root);
+    return type != DRIVE_UNKNOWN && type != DRIVE_NO_ROOT_DIR;
+}
+
+bool decode_image_async(HWND hwnd, UINT msg, uint64_t id, const std::wstring& path, int max_width, int max_height) {
+    if (max_width <= 0 || max_height <= 0) return false;
+    auto* job = new Job{hwnd, msg, id, path, max_width, max_height};
+    if (!TrySubmitThreadpoolCallback(decode_callback, job, nullptr)) {
+        delete job;
+        return false;
+    }
+    return true;
+}

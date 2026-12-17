@@ -1,0 +1,196 @@
+#include "config.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cwchar>
+#include <vector>
+
+namespace {
+
+constexpr DWORD  kMaxConfigBytes = 256 * 1024;
+constexpr size_t kMaxProfiles = 32;
+
+std::wstring config_path() {
+    wchar_t buf[MAX_PATH];
+    DWORD   n = GetEnvironmentVariableW(L"FARTERM_CONFIG", buf, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) return std::wstring(buf, n);
+
+    n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return {};
+    std::wstring       path(buf, n);
+    const size_t slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return {};
+    path.resize(slash + 1);
+    return path + L"farterm.ini";
+}
+
+// The whole file as text. UTF-8, with or without a byte order mark.
+std::wstring read_text(const std::wstring& path) {
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return {};
+    std::vector<char> bytes;
+    LARGE_INTEGER     size{};
+    if (GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= kMaxConfigBytes) {
+        bytes.resize(static_cast<size_t>(size.QuadPart));
+        DWORD got = 0;
+        if (!ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr)) got = 0;
+        bytes.resize(got);
+    }
+    CloseHandle(file);
+
+    size_t skip = 0;
+    if (bytes.size() >= 3 && bytes[0] == '\xEF' && bytes[1] == '\xBB' && bytes[2] == '\xBF') skip = 3;
+    const int in_len = static_cast<int>(bytes.size() - skip);
+    if (in_len <= 0) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, bytes.data() + skip, in_len, nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring text(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, bytes.data() + skip, in_len, text.data(), n);
+    return text;
+}
+
+std::wstring trim(const std::wstring& s) {
+    const wchar_t* const blanks = L" \t\r\n";
+    const size_t         first = s.find_first_not_of(blanks);
+    if (first == std::wstring::npos) return {};
+    return s.substr(first, s.find_last_not_of(blanks) - first + 1);
+}
+
+std::wstring lower(std::wstring s) {
+    for (wchar_t& ch : s)
+        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+    return s;
+}
+
+bool parse_int(const std::wstring& value, int low, int high, int& out) {
+    if (value.empty()) return false;
+    wchar_t*   end = nullptr;
+    const long n = std::wcstol(value.c_str(), &end, 10);
+    if (*end != L'\0' || n < low || n > high) return false;
+    out = static_cast<int>(n);
+    return true;
+}
+
+bool parse_bool(const std::wstring& value, bool& out) {
+    const std::wstring v = lower(value);
+    if (v == L"1" || v == L"true" || v == L"yes" || v == L"on") {
+        out = true;
+        return true;
+    }
+    if (v == L"0" || v == L"false" || v == L"no" || v == L"off") {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
+// RRGGBB, with or without a leading '#'.
+bool parse_color(const std::wstring& value, uint32_t& out) {
+    const size_t start = (!value.empty() && value[0] == L'#') ? 1 : 0;
+    if (value.size() - start != 6) return false;
+    uint32_t rgb = 0;
+    for (size_t i = start; i < value.size(); ++i) {
+        const wchar_t ch = value[i];
+        uint32_t      digit;
+        if (ch >= L'0' && ch <= L'9')
+            digit = static_cast<uint32_t>(ch - L'0');
+        else if (ch >= L'a' && ch <= L'f')
+            digit = static_cast<uint32_t>(ch - L'a' + 10);
+        else if (ch >= L'A' && ch <= L'F')
+            digit = static_cast<uint32_t>(ch - L'A' + 10);
+        else
+            return false;
+        rgb = (rgb << 4) | digit;
+    }
+    out = rgb;
+    return true;
+}
+
+// `name` is the key as written; `key` is the same in lower case.
+void apply(Config& cfg, const std::wstring& section, const std::wstring& name, const std::wstring& key,
+           const std::wstring& value) {
+    if (section == L"profiles") {
+        if (value.empty()) return;
+        for (TabProfile& profile : cfg.profiles)
+            if (lower(profile.name) == key) { // a repeated name replaces the earlier line
+                profile.command = value;
+                return;
+            }
+        if (cfg.profiles.size() < kMaxProfiles) cfg.profiles.push_back(TabProfile{name, value});
+    } else if (section == L"tabs") {
+        if (key == L"new") {
+            cfg.new_tab = value;
+        } else if (key == L"open") {
+            cfg.open.clear();
+            for (size_t pos = 0; pos <= value.size();) {
+                size_t comma = value.find(L',', pos);
+                if (comma == std::wstring::npos) comma = value.size();
+                const std::wstring item = trim(value.substr(pos, comma - pos));
+                if (!item.empty() && cfg.open.size() < kMaxProfiles) cfg.open.push_back(item);
+                pos = comma + 1;
+            }
+        }
+    } else if (section == L"font") {
+        if (key == L"family") {
+            cfg.font_family = value;
+        } else if (key == L"size") {
+            wchar_t*     end = nullptr;
+            const double pt = std::wcstod(value.c_str(), &end);
+            if (!value.empty() && *end == L'\0' && pt >= 6.0 && pt <= 72.0) cfg.font_pt = static_cast<float>(pt);
+        }
+    } else if (section == L"window") {
+        if (key == L"cols")
+            parse_int(value, 20, 500, cfg.cols);
+        else if (key == L"rows")
+            parse_int(value, 5, 200, cfg.rows);
+    } else if (section == L"colors") {
+        if (key == L"foreground") {
+            parse_color(value, cfg.term.fg);
+        } else if (key == L"background") {
+            parse_color(value, cfg.term.bg);
+        } else if (key.size() > 5 && key.compare(0, 5, L"color") == 0) {
+            int index = -1;
+            if (parse_int(key.substr(5), 0, 15, index)) parse_color(value, cfg.term.palette[index]);
+        }
+    } else if (section == L"cursor") {
+        if (key == L"blink")
+            parse_bool(value, cfg.cursor_blink);
+        else if (key == L"blink_ms")
+            parse_int(value, 100, 5000, cfg.cursor_blink_ms);
+    } else if (section == L"selection") {
+        if (key == L"copy_on_select") parse_bool(value, cfg.copy_on_select);
+    } else if (section == L"terminal") {
+        if (key == L"scrollback")
+            parse_int(value, 0, 1000000, cfg.term.scrollback);
+        else if (key == L"command")
+            cfg.command = value;
+    }
+}
+
+} // namespace
+
+Config load_config() {
+    Config             cfg;
+    const std::wstring text = read_text(config_path());
+
+    std::wstring section;
+    for (size_t pos = 0; pos < text.size();) {
+        size_t eol = text.find(L'\n', pos);
+        if (eol == std::wstring::npos) eol = text.size();
+        const std::wstring line = trim(text.substr(pos, eol - pos));
+        pos = eol + 1;
+
+        if (line.empty() || line[0] == L';' || line[0] == L'#') continue;
+        if (line[0] == L'[') {
+            const size_t close = line.find(L']');
+            section = close == std::wstring::npos ? std::wstring() : lower(trim(line.substr(1, close - 1)));
+            continue;
+        }
+        const size_t eq = line.find(L'=');
+        if (eq == std::wstring::npos) continue;
+        const std::wstring name = trim(line.substr(0, eq));
+        apply(cfg, section, name, lower(name), trim(line.substr(eq + 1)));
+    }
+    return cfg;
+}

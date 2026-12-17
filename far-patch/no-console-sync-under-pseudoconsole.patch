@@ -1,0 +1,56 @@
+diff --git a/far/console.cpp b/far/console.cpp
+index 5777598..13120a2 100644
+--- a/far/console.cpp
++++ b/far/console.cpp
+@@ -788,6 +788,11 @@ protected:
+ 		return Window;
+ 	}
+ 
++	bool console::IsPseudoConsole() const
++	{
++		return is_pseudo_console(GetConsoleWindow());
++	}
++
+ 	static void sanitize_console_size(point& Size)
+ 	{
+ 		// The user can set the console size to ludicrously small values, accidentally or not.
+diff --git a/far/console.hpp b/far/console.hpp
+index 965d0c8..08bf641 100644
+--- a/far/console.hpp
++++ b/far/console.hpp
+@@ -80,6 +80,7 @@ namespace console_detail
+ 		HANDLE GetOriginalInputHandle() const;
+ 
+ 		HWND GetWindow() const;
++		bool IsPseudoConsole() const;
+ 
+ 		bool GetSize(point& Size, bool Sanitize = true) const;
+ 		bool SetSize(point Size) const;
+diff --git a/far/desktop.cpp b/far/desktop.cpp
+index f1c90bf..e33fb56 100644
+--- a/far/desktop.cpp
++++ b/far/desktop.cpp
+@@ -42,6 +42,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #include "savescr.hpp"
+ #include "interf.hpp"
+ #include "config.hpp"
++#include "console.hpp"
+ #include "keys.hpp"
+ #include "help.hpp"
+ 
+@@ -69,7 +70,14 @@ desktop_ptr desktop::create()
+ 
+ void desktop::ResizeConsole()
+ {
+-	m_Background->Resize(ScrX + 1, ScrY + 1, Global->Opt->WindowMode != 0);
++	// Syncing with the console means reading the newly revealed rows and columns back from it
++	// (and writing the hidden ones into it), on the assumption that they are scrollback.
++	// A pseudoconsole has no scrollback: its buffer is always exactly the window,
++	// and after a resize it holds our own, rewrapped, output.
++	// Reading that back would put pieces of the panels into the user screen.
++	const auto SyncWithConsole = Global->Opt->WindowMode != 0 && !console.IsPseudoConsole();
++
++	m_Background->Resize(ScrX + 1, ScrY + 1, SyncWithConsole);
+ 	SetPosition({ 0, 0, ScrX, ScrY });
+ }
+ 

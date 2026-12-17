@@ -1,0 +1,6 @@
+# Build trees and build output (farterm.exe, the Far plugin, a local farterm.ini)
+/build/
+/out/
+
+# The patched Far binary; the patch itself is tracked
+/far-patch/Far.exe
