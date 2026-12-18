@@ -72,6 +72,7 @@ add_executable(farterm WIN32
     src/overlay.cpp
     src/config.cpp
     src/conpty.cpp
+    src/conwin.cpp
     src/image.cpp
     src/terminal.cpp
     src/renderer.cpp

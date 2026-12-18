@@ -199,6 +199,21 @@ $tests['full screen and back'] = {
     if ($c[4] -lt 3) { return "no window buttons after full screen ($($c[4]) colours, see $WorkDir\fullscreen_s5.png)" }
 }
 
+# GetConsoleWindow() is a hidden window under a pseudoconsole. farterm lays it
+# over the grid, so what a program puts on it (PictureView's picture) is seen.
+$tests['a window a program puts on the console window shows'] = {
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
+    $t = '{CLIENT:1089:595}{SLEEP:500}type nl.txt{ENTER}{SLEEP:600}powershell -NoProfile -ExecutionPolicy Bypass -File "' + "$PSScriptRoot\conchild.ps1" +
+         '" -Ms 6000{ENTER}{SLEEP:4500}{SHOT:1}{SLEEP:5000}{SHOT:2}'
+    $r = Invoke-Drive 'conwin' $ini $t
+    $script:last = $r
+    $during = Get-OrangeCount "$WorkDir\conwin_s1.png"
+    $after = Get-OrangeCount "$WorkDir\conwin_s2.png"
+    # A quarter of a grid of 1080 x 570 pixels, every third pixel each way counted.
+    if ($during -lt 15000 -or $during -gt 18500) { return "the program's window should cover a quarter of the grid: $during orange pixels counted (see $WorkDir\conwin_s1.png)" }
+    if ($after -gt 0) { return "the program's window is gone but $after orange pixels are left (see $WorkDir\conwin_s2.png)" }
+}
+
 $tests['wheel is arrow keys for a full-screen program'] = {
     $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
     $t = '{CLIENT:1089:595}{SLEEP:500}powershell -NoProfile -ExecutionPolicy Bypass -File keys.ps1{ENTER}{SLEEP:2500}{WHEELUP:1:300:300}{SLEEP:300}{WHEELDN:2:300:300}{SLEEP:500}' + $select + '1}{ENTER}{SLEEP:500}'

@@ -85,6 +85,7 @@ bool ConPty::start(const wchar_t* cmdline, const wchar_t* dir, int cols, int row
 
     CloseHandle(pi.hThread);
     process_ = pi.hProcess;
+    pid_ = pi.dwProcessId;
 
     write_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!write_event_) return false;

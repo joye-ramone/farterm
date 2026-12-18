@@ -30,6 +30,8 @@ inline constexpr UINT  kMsgChildExit = WM_APP + 2;    // lParam = session id
 inline constexpr UINT  kMsgImageDecoded = WM_APP + 3; // lParam = DecodedImage*
 inline constexpr UINT_PTR kSettleTimer = 1;
 inline constexpr UINT_PTR kBlinkTimer = 2;
+inline constexpr UINT_PTR kConsoleAdoptTimer = 3; // a new tab's console window is looked for
+inline constexpr UINT_PTR kConsoleChildTimer = 4; // a program has a window of its own in a console window
 inline constexpr UINT     kSettleTickMs = 20;
 inline constexpr ULONGLONG kSettleQuietMs = 60;  // output must be quiet this long before the image is pinned
 inline constexpr ULONGLONG kSettleMaxMs = 300;   // ...but never wait longer than this
@@ -100,6 +102,10 @@ struct Session {
     uint64_t  decode_id = 0;        // id of the decode in flight
     uint64_t  decode_for = 0;       // overlay request that decode was started for
     ULONGLONG last_output_at = 0;
+
+    HWND              console = nullptr; // the window GetConsoleWindow() gives the tab's programs, taken into farterm's
+    int               console_tries = 0; // ...looked for this many times so far
+    std::vector<RECT> console_rects;     // what programs have put in it: the window's region
 
     Session() = default;
     Session(const Session&) = delete;
@@ -289,6 +295,12 @@ void update_border(App& app);
 void set_bar_state(App& app, BarHit hot, BarHit down);
 void press_bar_part(App& app, BarHit part);
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
+// conwin.cpp - the window programs get from GetConsoleWindow(), as a part of farterm's
+void adopt_console_windows(App& app);
+void place_console_windows(App& app);
+void track_console_children(App& app);
+void release_console_window(Session& s);
 
 // input.cpp - keyboard, mouse, selection and clipboard
 void sel_range(const Selection& s, int& r0, int& c0, int& r1, int& c1);

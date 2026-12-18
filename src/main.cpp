@@ -93,7 +93,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     wc.lpszClassName = L"FarTermWindow";
     if (!RegisterClassExW(&wc)) return 1;
 
-    const DWORD style = WS_OVERLAPPEDWINDOW;
+    // Drawing stops at child windows: the only ones are the console windows of
+    // the tabs (conwin.cpp), which cover something only where a program has a picture.
+    const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     app.hwnd = CreateWindowExW(0, wc.lpszClassName, L"farterm", style, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, nullptr,
                                nullptr, instance, &app);
     if (!app.hwnd) return 1;

@@ -29,6 +29,7 @@ public:
     void resize(int cols, int rows);
     void take_output(std::string& out);
     bool exited() const; // the child process has ended
+    DWORD pid() const { return pid_; } // the program it started
     void close();
 
 private:
@@ -42,6 +43,7 @@ private:
     HANDLE in_write_ = nullptr;  // keyboard/mouse/replies go in here (writer thread only)
     HANDLE out_read_ = nullptr;  // we read the VT stream here
     HANDLE process_ = nullptr;
+    DWORD  pid_ = 0;
     HANDLE thread_ = nullptr;      // reader
     HANDLE writer_ = nullptr;
     HANDLE write_event_ = nullptr; // set when outgoing_ has something, and to end the writer

@@ -187,6 +187,7 @@ void layout(App& app) {
         }
     }
     clear_selection(app);
+    place_console_windows(app);
     bool all = false;
     cur(app).term.take_damage(app.damage, all); // everything is redrawn anyway
     invalidate_all(app);
@@ -589,6 +590,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (wp == kBlinkTimer) {
             app->blink_on = !app->blink_on;
             invalidate_cursor_row(*app);
+        } else if (wp == kConsoleAdoptTimer) {
+            adopt_console_windows(*app);
+        } else if (wp == kConsoleChildTimer) {
+            track_console_children(*app);
         }
         return 0;
 
@@ -766,6 +771,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         app->perf.write();
         app->ready = false;
+        for (const auto& tab : app->tabs) release_console_window(*tab);
         app->tabs.clear(); // ends every child
         PostQuitMessage(0);
         return 0;

@@ -302,6 +302,21 @@ is ever recoloured), and a block of colour with no text in it in a colour seen
 nowhere under text. After the window changed size the output keeps Far's sixteen
 colours until the next command.
 
+### Plugins that draw on the console window
+
+Some programs draw on the console's own window: Far's PictureView plugin puts
+a child window on the window `GetConsoleWindow()` gives it and shows the
+picture there. Under a pseudoconsole that window is a hidden one of the
+console host's, sixteen pixels square, so nothing is seen (PictureView says
+"Parent window is invisible").
+
+farterm takes that window in: it becomes a child of farterm's window, laid
+exactly over the grid of its tab, with nothing of its own to show. A program
+that measures it finds a console window of the size it expects, and what it
+puts there shows over the text. farterm's own drawing stops exactly where such
+a window is, and the keyboard comes back to farterm when the program hands it
+"to the console". This needs no plugin and is not only for Far.
+
 ### What Far reports and farterm uses
 
 | Sequence | Meaning | Use |
@@ -336,6 +351,7 @@ make farterm call on a server of the sender's choosing.
 | `src/input.cpp` | Keyboard (Win32 Input Mode, farterm's shortcuts), mouse, selection and clipboard. |
 | `src/entry.cpp` | Typing into the bar: a tab's name, the search text. |
 | `src/overlay.cpp` | The picture over the cells: when it shows and where it is cut away. |
+| `src/conwin.cpp` | The window programs get from `GetConsoleWindow()`, made a part of farterm's window. |
 | `src/conpty.*` | One child process on a pseudoconsole. A reader thread queues output for the UI thread; a writer thread sends input, so the UI thread never waits on a pipe. |
 | `src/terminal.*` | Screen state (libvterm), farterm's own compact history, re-wrap on resize, search, the `OSC` extensions. |
 | `src/renderer.*` | Direct2D drawing: fonts, the cell grid, the scrollbar, the picture. |

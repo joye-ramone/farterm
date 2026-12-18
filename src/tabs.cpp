@@ -139,6 +139,7 @@ void open_tab(App& app, const std::wstring& command, const std::wstring& name, c
     }
     app.tabs.push_back(std::move(s));
     app.active = static_cast<int>(app.tabs.size()) - 1;
+    SetTimer(app.hwnd, kConsoleAdoptTimer, 250, nullptr); // its console window is taken in once it is there
     if (!app.ready) return; // the first tab: wWinMain finishes the setup
     if (app.focused) cur(app).term.focus(true);
     layout(app);
@@ -191,6 +192,7 @@ void switch_tab(App& app, int index) {
     update_title(app);
     update_icon(app);
     update_progress(app);
+    place_console_windows(app);
     invalidate_all(app);
 }
 
@@ -213,6 +215,7 @@ void close_tab(App& app, int index) {
         return;
     }
     const bool was_active = index == app.active;
+    release_console_window(*app.tabs[static_cast<size_t>(index)]);
     app.tabs.erase(app.tabs.begin() + index);
     if (index < app.active || app.active >= static_cast<int>(app.tabs.size())) --app.active;
     if (was_active && app.focused) cur(app).term.focus(true);
