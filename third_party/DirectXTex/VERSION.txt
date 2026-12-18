@@ -1,0 +1,4 @@
+microsoft/DirectXTex @ ae4370c788f4cd52b347eba30912ab255cfc90ec (release dec2026), unmodified
+
+Only the files the DDS reader needs: DirectXTexDDS.cpp, DirectXTexImage.cpp,
+DirectXTexUtil.cpp, DirectXTexConvert.cpp and the headers they include.

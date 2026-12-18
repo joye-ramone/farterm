@@ -31,7 +31,8 @@ That sets the priorities:
 - **Its own look everywhere.** The window has no Win32 caption; the bar with the
   tabs and the window buttons, the menu and the messages are drawn by farterm
   in one flat style.
-- **Small.** No frameworks; the only third-party code is libvterm.
+- **Small.** No frameworks; the third-party code is libvterm and, for DDS
+  textures, a part of DirectXTex and bcdec.
 
 It is developed and tested on Windows 11 with the console host that ships with
 Windows. Windows 10 before 1809 has no ConPTY and cannot run it.
@@ -107,7 +108,7 @@ git push origin v0.1.0
 ```
 
 The zip holds `farterm.exe`, `farterm.example.ini`, the plugin folder
-`farterm`, the Far patch, this file and the licence. The plugin is compiled
+`farterm`, the Far patch, this file and the licences. The plugin is compiled
 against the Far build named in the workflow (`FAR_SDK_REF`) and needs that
 build of Far or a newer one.
 
@@ -228,8 +229,9 @@ OSC 9999 ; img ; col ; row ; cols ; rows ; path ST
 OSC 9999 ; clr ST
 ```
 
-farterm decodes the file with WIC on a worker thread, scaled to the cell
-rectangle, and lays it over those cells. It remembers what was under the
+farterm decodes the file on a worker thread - with WIC, Windows' own codecs, or
+for a `.dds` file with its own decoder (below) - scaled to the cell rectangle,
+and lays it over those cells. It remembers what was under the
 picture; wherever the program later draws something else there (a dialog, a
 menu, `Ctrl+O`), the picture is cut away, and it returns when the old cells do.
 Under the shadow of a Far dialog the picture stays, darkened. The plugin
@@ -238,6 +240,29 @@ sequence.
 
 The plugin is active only when the `FARTERM` environment variable is set, which
 farterm does for its children.
+
+### DDS textures
+
+Windows' own DDS codec reads three of the formats such a file can hold (BC1 to
+BC3, the old DXT1/3/5), so a file with the name `.dds` never goes to it. farterm
+reads it the way Direct3D programs do:
+
+- The file is read by DirectXTex's reader: old headers and the `DX10` one, the
+  old formats that have to be widened (24 bits, grey, palettes, 5:6:5 and the
+  like), and headers that old tools wrote slightly wrong.
+- Block compressed data - BC1 to BC7, with the one and two channel formats
+  (ATI1/ATI2), signed ones and BC6H - is decoded by bcdec, the rows of blocks
+  shared out over all processors. Everything else is converted by DirectXTex.
+- A file that carries smaller copies of itself (mip levels) is decoded from the
+  smallest one that still fills the place it is shown at, so a large texture
+  costs no more than its size on the screen.
+- Alpha is taken as transparency, the colour not yet multiplied by it, unless
+  the file says otherwise: the panel, or the black of the full view, shows
+  through. One channel is shown grey, two as red and green; light (BC6H and
+  the floating point formats) is cut off at 1 and shown as the screen's values.
+- Of a cube, an array or a volume the first image is shown.
+
+Not read: ASTC, ETC and PVRTC data in a DDS wrapper, and the Xbox variants.
 
 ### Pictures on F3
 
@@ -426,7 +451,8 @@ make farterm call on a server of the sender's choosing.
 | `src/bar.cpp` | The title bar: where its parts are and how they are drawn. |
 | `src/popup.cpp` | farterm's own menu and messages: layout, drawing, keys and mouse. |
 | `src/boxdraw.cpp` | Box and block characters as rectangles. |
-| `src/image.*` | Path checks and WIC decoding on the thread pool. |
+| `src/image.*` | Path checks and decoding on the thread pool: WIC, or `src/dds.*` for a DDS file. |
+| `src/dds.*` | The DDS decoder: DirectXTex reads the file, bcdec decodes its blocks on every processor. `src/bcdec_impl.cpp` and `src/directxtex_parts.cpp` are what the two need to be built. |
 | `src/config.*` | The ini file. |
 | `src/farterm.rc`, `src/farterm.ico` | The icon and the version information. `tools/make-icon.ps1` draws the icon. |
 | `tests/` | The tests: `unit/` without a window, `ui/` with real windows. |
@@ -434,6 +460,8 @@ make farterm call on a server of the sender's choosing.
 | `far/plugin/` | The Far plugin `farterm.dll`: pictures in Quick View and on `F3`, what the history is to Far, where its clock and key bar are. |
 | `far/patch/` | The optional patch to Far (`far-patch` in the release zip). |
 | `third_party/libvterm` | libvterm 0.3.3, unmodified (MIT licence). |
+| `third_party/DirectXTex` | The part of Microsoft's DirectXTex that reads DDS files, unmodified (MIT licence). |
+| `third_party/bcdec` | bcdec, the block decoder, one header, unmodified (MIT licence or the Unlicense). |
 
 Some points that are not obvious from the code layout:
 
@@ -491,5 +519,8 @@ summary of draw and key-to-frame times there when the window closes.
 ## Licence
 
 farterm is under the MIT licence; see [LICENSE](LICENSE). The bundled libvterm
-has its own, also MIT, in `third_party/libvterm/LICENSE`. The patch in
+has its own, also MIT, in `third_party/libvterm/LICENSE`; so has the part of
+DirectXTex, in `third_party/DirectXTex/LICENSE`. bcdec is under the MIT licence
+or the Unlicense (`third_party/bcdec/LICENSE`). The release zip has the three
+texts in `licenses`. The patch in
 `far/patch/` is a change to Far Manager's source and falls under Far's licence.

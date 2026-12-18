@@ -106,6 +106,15 @@ function New-FarSetup {
     $g.FillRectangle($magenta, 1500, 0, 1500, 1500); $g.FillRectangle($orange, 0, 0, 300, 300)
     $magenta.Dispose(); $orange.Dispose()
     $g.Dispose(); $bmp.Save("$WorkDir\pictures\b_wide.png", [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    # A texture, as games keep them: a DDS file of plain 32-bit pixels, which Windows' own DDS codec does not read.
+    # 400 x 300, orange all over, but only the left half is there: the right half has alpha 0.
+    $dds = New-Object IO.MemoryStream; $out = New-Object IO.BinaryWriter $dds
+    $header = @(0x20534444, 124, 0x100F, 300, 400, 1600, 0, 0) + @(0) * 11 + @(32, 0x41, 0, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 4278190080, 0x1000, 0, 0, 0, 0)
+    foreach ($v in $header) { $out.Write([uint32]$v) }
+    $row = New-Object byte[] 1600
+    for ($x = 0; $x -lt 400; $x++) { $row[4 * $x] = 0; $row[4 * $x + 1] = 128; $row[4 * $x + 2] = 255; $row[4 * $x + 3] = $(if ($x -lt 200) { 255 } else { 0 }) }
+    for ($y = 0; $y -lt 300; $y++) { $out.Write($row) }
+    $out.Flush(); [IO.File]::WriteAllBytes("$WorkDir\pictures\c_texture.dds", $dds.ToArray()); $out.Dispose()
     if ($fresh) {
         # Far's first start with a new profile is slow and loses the keys typed meanwhile: get it over with.
         $ini = New-Ini 'far.ini' @("far = $command") 'far'
@@ -349,6 +358,19 @@ $tests['far: picture under a dialog repaints the same'] = {
     if ($bad) { return "after moving: $bad" }
     $orange = Get-OrangeCount "$WorkDir\farpic_s5.png"
     if ($orange -lt 1000) { return "no picture in the Quick View panel ($orange orange pixels counted, see $WorkDir\farpic_s5.png)" }
+}
+
+# A DDS file goes through farterm's own decoder, never Windows' codec; where its alpha is 0 the panel shows through.
+$tests['far: a DDS texture shows, clear where it is transparent'] = {
+    $farCmd = New-FarSetup
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
+    $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
+    $t = '{CLIENT:1089:595}{SLEEP:1500}{DOWN}{DOWN}{DOWN}{CTRL:81}{SLEEP:2000}{SHOT:1}{CTRL:81}{SLEEP:500}{F10}{SLEEP:500}{ENTER}{SLEEP:800}'
+    $r = Invoke-Drive 'fardds' $ini $t -StartWaitMs 3000 -StartTitle '} - Far'
+    $script:last = $r
+    $orange = Get-OrangeCount "$WorkDir\fardds_s1.png"
+    # Every third pixel each way is counted: the half that is there, 200 x 300, is about 6700; all of it would be twice that.
+    if ($orange -lt 5700 -or $orange -gt 7700) { return "the left half of the texture should show and the right half be clear ($orange orange pixels counted, see $WorkDir\fardds_s1.png)" }
 }
 
 # F3 on a picture: the plugin shows it over the whole window; keys and the mouse look closer and move over it.

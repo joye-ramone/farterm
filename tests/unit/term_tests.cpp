@@ -1,19 +1,27 @@
 // Tests of the terminal state (src/terminal.cpp) that need no window and no
 // child process: bytes go in with feed(), and the cells, the history, the
-// search and the reports are read back. Built as farterm_tests and run by
-// ctest; the GitHub build runs it too.
+// search and the reports are read back. The tests of the DDS decoder
+// (dds_tests.cpp) run from here too. Built as farterm_tests and run by ctest;
+// the GitHub build runs it too.
 //
 //   farterm_tests            run everything
 //   farterm_tests <word>     run the tests whose name contains <word>
+//   farterm_tests --dds-list <file> [box]
+//                            decode the DDS files listed in <file> (dds_tests.cpp)
 
 #include "terminal.h"
 #include "zoom.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <string_view>
 #include <vector>
+
+// dds_tests.cpp: one group of its checks, each reported through `report`.
+void run_dds_tests(const char* which, void (*report)(bool ok, const char* file, int line, const std::string& what));
+int  run_dds_list(const char* list_path, int box);
 
 namespace {
 
@@ -1037,6 +1045,16 @@ void test_noise() {
     CHECK(x.t.cols() > 0);
 }
 
+void dds_check(bool ok, const char* file, int line, const std::string& what) {
+    ++g_checks;
+    if (!ok) fail(file, line, what);
+}
+void test_dds_plain() { run_dds_tests("plain", dds_check); }
+void test_dds_alpha() { run_dds_tests("alpha", dds_check); }
+void test_dds_blocks() { run_dds_tests("blocks", dds_check); }
+void test_dds_levels() { run_dds_tests("levels", dds_check); }
+void test_dds_bad() { run_dds_tests("bad", dds_check); }
+
 struct TestCase {
     const char* name;
     void (*run)();
@@ -1071,11 +1089,17 @@ const TestCase kTests[] = {
     {"focus reports", test_focus_reports},
     {"damage", test_damage},
     {"noise", test_noise},
+    {"dds: plain formats", test_dds_plain},
+    {"dds: what alpha means", test_dds_alpha},
+    {"dds: block compressed formats", test_dds_blocks},
+    {"dds: smaller copies, cubes", test_dds_levels},
+    {"dds: damaged files", test_dds_bad},
 };
 
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 2 && std::strcmp(argv[1], "--dds-list") == 0) return run_dds_list(argv[2], argc > 3 ? std::atoi(argv[3]) : 4096);
     const char* filter = argc > 1 ? argv[1] : nullptr;
     int         ran = 0;
     for (const TestCase& test : kTests) {

@@ -62,6 +62,25 @@ target_include_directories(vterm PUBLIC ${VTERM_DIR}/include)
 target_compile_definitions(vterm PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(vterm PRIVATE /W0 /utf-8)
 
+# --- DDS files: DirectXTex's reader and converter (vendored, unmodified, only
+# the files the reader needs; see third_party/DirectXTex/VERSION.txt) and bcdec,
+# which decodes the block compressed formats (third_party/bcdec/VERSION.txt).
+set(DXTEX_DIR ${CMAKE_SOURCE_DIR}/third_party/DirectXTex)
+set(BCDEC_DIR ${CMAKE_SOURCE_DIR}/third_party/bcdec)
+add_library(ddscodecs STATIC
+    ${DXTEX_DIR}/DirectXTexDDS.cpp
+    ${DXTEX_DIR}/DirectXTexImage.cpp
+    ${DXTEX_DIR}/DirectXTexUtil.cpp
+    ${DXTEX_DIR}/DirectXTexConvert.cpp
+    src/bcdec_impl.cpp
+    src/directxtex_parts.cpp
+)
+target_include_directories(ddscodecs SYSTEM PUBLIC ${DXTEX_DIR} ${BCDEC_DIR})
+# bcdec: the exact BC4/BC5 decoder, which also knows the signed formats.
+target_compile_definitions(ddscodecs PUBLIC BCDEC_BC4BC5_PRECISE)
+target_compile_definitions(ddscodecs PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _HAS_EXCEPTIONS=0)
+target_compile_options(ddscodecs PRIVATE /W0 /utf-8 /EHs-c- /GR-)
+
 # --- farterm ---
 add_executable(farterm WIN32
     src/main.cpp
@@ -74,6 +93,7 @@ add_executable(farterm WIN32
     src/conpty.cpp
     src/conwin.cpp
     src/image.cpp
+    src/dds.cpp
     src/terminal.cpp
     src/renderer.cpp
     src/bar.cpp
@@ -88,7 +108,7 @@ target_compile_definitions(farterm PRIVATE
 )
 target_compile_options(farterm PRIVATE /W4 /utf-8 /EHs-c- /GR-)
 target_link_options(farterm PRIVATE /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF)
-target_link_libraries(farterm PRIVATE vterm d2d1 dwrite windowscodecs ole32 uuid user32 gdi32 shell32 dwmapi)
+target_link_libraries(farterm PRIVATE vterm ddscodecs d2d1 dwrite windowscodecs ole32 uuid user32 gdi32 shell32 dwmapi)
 
 set_target_properties(farterm PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/out"
@@ -101,14 +121,16 @@ if(FARTERM_BUILD_TESTS)
     enable_testing()
     add_executable(farterm_tests
         tests/unit/term_tests.cpp
+        tests/unit/dds_tests.cpp
         src/terminal.cpp
+        src/dds.cpp
     )
     target_include_directories(farterm_tests PRIVATE src)
     target_compile_definitions(farterm_tests PRIVATE
         UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _HAS_EXCEPTIONS=0
     )
     target_compile_options(farterm_tests PRIVATE /W4 /utf-8 /EHs-c- /GR-)
-    target_link_libraries(farterm_tests PRIVATE vterm)
+    target_link_libraries(farterm_tests PRIVATE vterm ddscodecs windowscodecs ole32 uuid)
     add_test(NAME terminal COMMAND farterm_tests)
 endif()
 

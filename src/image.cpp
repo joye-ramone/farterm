@@ -1,5 +1,7 @@
 #include "image.h"
 
+#include "dds.h"
+
 #include <objbase.h>
 #include <wincodec.h>
 #include <winioctl.h>
@@ -10,6 +12,7 @@
 #include <cwchar>
 #include <iterator>
 #include <memory>
+#include <new>
 
 using Microsoft::WRL::ComPtr;
 
@@ -85,6 +88,30 @@ HANDLE open_ordinary_file(const std::wstring& requested) {
     return file;
 }
 
+// Whether the name says DDS. Such a file never goes to Windows' own codec,
+// which reads three of the formats a DDS file can hold.
+bool is_dds_name(const std::wstring& path) {
+    return path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".dds") == 0;
+}
+
+// The whole of an open file, or nothing if it cannot be had.
+std::unique_ptr<uint8_t[]> read_all(HANDLE file, size_t& size) {
+    size = 0;
+    LARGE_INTEGER length{};
+    if (!GetFileSizeEx(file, &length) || length.QuadPart <= 0 || length.QuadPart > kMaxFileBytes) return nullptr;
+    const size_t               total = static_cast<size_t>(length.QuadPart);
+    std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[total]);
+    if (!data) return nullptr;
+    for (size_t done = 0; done < total;) {
+        const DWORD ask = static_cast<DWORD>(std::min<size_t>(total - done, 64u * 1024 * 1024));
+        DWORD       got = 0;
+        if (!ReadFile(file, data.get() + done, ask, &got, nullptr) || got == 0) return nullptr;
+        done += got;
+    }
+    size = total;
+    return data;
+}
+
 bool decode(const Job& job, DecodedImage& out) {
     const HANDLE file = open_ordinary_file(job.path);
     if (file == INVALID_HANDLE_VALUE) return false;
@@ -95,38 +122,71 @@ bool decode(const Job& job, DecodedImage& out) {
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
         return false;
 
-    ComPtr<IWICBitmapDecoder> decoder;
-    if (FAILED(factory->CreateDecoderFromFileHandle(reinterpret_cast<ULONG_PTR>(file), nullptr,
-                                                    WICDecodeMetadataCacheOnDemand, &decoder)))
-        return false;
+    // The picture as 32bpp PBGRA, at the size it was decoded at (w x h), and the
+    // file's own size, which a DDS file may have been decoded smaller than.
+    ComPtr<IWICBitmapSource> picture;
+    DdsPicture               dds;
+    UINT                     w = 0;
+    UINT                     h = 0;
+    if (is_dds_name(job.path)) {
+        size_t                           size = 0;
+        const std::unique_ptr<uint8_t[]> data = read_all(file, size);
+        if (!data || !decode_dds(data.get(), size, job.max_width, job.max_height, DdsLimits{kMaxSourceSide, kMaxSourcePixels}, dds))
+            return false;
+        w = static_cast<UINT>(dds.width);
+        h = static_cast<UINT>(dds.height);
+        out.full_width = dds.full_width;
+        out.full_height = dds.full_height;
+    } else {
+        ComPtr<IWICBitmapDecoder> decoder;
+        if (FAILED(factory->CreateDecoderFromFileHandle(reinterpret_cast<ULONG_PTR>(file), nullptr,
+                                                        WICDecodeMetadataCacheOnDemand, &decoder)))
+            return false;
 
-    ComPtr<IWICBitmapFrameDecode> frame;
-    if (FAILED(decoder->GetFrame(0, &frame))) return false; // first frame only (GIF, ICO, TIFF)
+        ComPtr<IWICBitmapFrameDecode> frame;
+        if (FAILED(decoder->GetFrame(0, &frame))) return false; // first frame only (GIF, ICO, TIFF)
 
-    UINT w = 0;
-    UINT h = 0;
-    if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0) return false;
-    if (w > kMaxSourceSide || h > kMaxSourceSide || static_cast<ULONGLONG>(w) * h > kMaxSourcePixels) return false;
+        if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0) return false;
+        if (w > kMaxSourceSide || h > kMaxSourceSide || static_cast<ULONGLONG>(w) * h > kMaxSourcePixels) return false;
 
-    // Convert to 32bpp PBGRA before scaling: IWICBitmapScaler rejects several
-    // indexed, greyscale and 16-bit source formats.
-    ComPtr<IWICFormatConverter> converter;
-    if (FAILED(factory->CreateFormatConverter(&converter)) ||
-        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0,
-                                     WICBitmapPaletteTypeMedianCut)))
-        return false;
+        // Convert to 32bpp PBGRA before scaling: IWICBitmapScaler rejects several
+        // indexed, greyscale and 16-bit source formats.
+        ComPtr<IWICFormatConverter> converter;
+        if (FAILED(factory->CreateFormatConverter(&converter)) ||
+            FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0,
+                                         WICBitmapPaletteTypeMedianCut)))
+            return false;
+        picture = converter;
+        out.full_width = static_cast<int>(w);
+        out.full_height = static_cast<int>(h);
+    }
 
-    out.full_width = static_cast<int>(w);
-    out.full_height = static_cast<int>(h);
+    // The size to hand over: the file's own, made to fit the box.
+    const double scale = std::min({1.0, static_cast<double>(job.max_width) / out.full_width,
+                                   static_cast<double>(job.max_height) / out.full_height});
+    const UINT nw = scale < 1.0 ? std::max<UINT>(1, static_cast<UINT>(std::lround(out.full_width * scale))) : w;
+    const UINT nh = scale < 1.0 ? std::max<UINT>(1, static_cast<UINT>(std::lround(out.full_height * scale))) : h;
 
-    ComPtr<IWICBitmapSource> source = converter;
-    const double scale = std::min({1.0, static_cast<double>(job.max_width) / w, static_cast<double>(job.max_height) / h});
-    if (scale < 1.0) {
-        const UINT nw = std::max<UINT>(1, static_cast<UINT>(std::lround(w * scale)));
-        const UINT nh = std::max<UINT>(1, static_cast<UINT>(std::lround(h * scale)));
+    if (!picture) {
+        if (nw == w && nh == h) { // the level that was decoded is the size wanted
+            out.width = dds.width;
+            out.height = dds.height;
+            out.bgra = std::move(dds.bgra);
+            return true;
+        }
+        ComPtr<IWICBitmap> bitmap; // the pixels only: Windows scales them, it has decoded nothing
+        if (FAILED(factory->CreateBitmapFromMemory(w, h, GUID_WICPixelFormat32bppPBGRA, w * 4, static_cast<UINT>(dds.bgra.size()),
+                                                   dds.bgra.data(), &bitmap)))
+            return false;
+        picture = bitmap;
+        dds.bgra = {};
+    }
+
+    ComPtr<IWICBitmapSource> source = picture;
+    if (nw != w || nh != h) {
         ComPtr<IWICBitmapScaler> scaler;
         if (FAILED(factory->CreateBitmapScaler(&scaler)) ||
-            FAILED(scaler->Initialize(converter.Get(), nw, nh, WICBitmapInterpolationModeFant)))
+            FAILED(scaler->Initialize(picture.Get(), nw, nh, WICBitmapInterpolationModeFant)))
             return false;
         source = scaler;
         w = nw;
