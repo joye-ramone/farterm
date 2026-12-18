@@ -7,6 +7,7 @@
 //   farterm_tests <word>     run the tests whose name contains <word>
 
 #include "terminal.h"
+#include "zoom.h"
 
 #include <cstdio>
 #include <cstring>
@@ -579,6 +580,119 @@ void test_picture_requests() {
     CHECK(!x.t.take_image_command(cmd));
 }
 
+// The words about the picture that is shown: closer, back, over to one side.
+void test_picture_view_words() {
+    Term         x(80, 25);
+    ImageCommand cmd;
+
+    // They follow the picture they are about, in the order they came.
+    x.feed("\x1b]9999;img;0;1;80;24;C:\\a.png" ST "\x1b]9999;zoom;in" ST "\x1b]9999;zoom;out;12;7" ST
+           "\x1b]9999;pan;-3;2" ST "\x1b]9999;zoom;fit" ST "\x1b]9999;zoom;real" ST);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.view == ViewOp::None);
+    CHECK_EQ(cmd.path, std::wstring(L"C:\\a.png"));
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.view == ViewOp::Zoom);
+    CHECK_EQ(cmd.steps, 1);
+    CHECK_EQ(cmd.at_col, -1);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.view == ViewOp::Zoom);
+    CHECK_EQ(cmd.steps, -1);
+    CHECK_EQ(cmd.at_col, 12);
+    CHECK_EQ(cmd.at_row, 7);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.view == ViewOp::Pan);
+    CHECK_EQ(cmd.dx, -3);
+    CHECK_EQ(cmd.dy, 2);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.view == ViewOp::Fit);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.view == ViewOp::RealSize);
+    CHECK(!x.t.take_image_command(cmd));
+
+    // A new picture, or none, leaves nothing of what was said about the old one.
+    x.feed("\x1b]9999;zoom;in" ST "\x1b]9999;img;0;1;80;24;C:\\b.png" ST);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK_EQ(cmd.path, std::wstring(L"C:\\b.png"));
+    CHECK(!x.t.take_image_command(cmd));
+    x.feed("\x1b]9999;pan;1;1" ST "\x1b]9999;clr" ST);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.clear && cmd.view == ViewOp::None);
+    CHECK(!x.t.take_image_command(cmd));
+
+    // Words that make no sense are dropped.
+    x.feed("\x1b]9999;zoom;" ST "\x1b]9999;zoom;closer" ST "\x1b]9999;zoom;in;5" ST "\x1b]9999;zoom;in;-1;2" ST
+           "\x1b]9999;zoom;fit;1;1" ST "\x1b]9999;zoom;in;1;2;3" ST "\x1b]9999;pan;1" ST "\x1b]9999;pan;1;x" ST
+           "\x1b]9999;pan;10000;1" ST "\x1b]9999;pan;;" ST "\x1b]9999;pan;1;2;" ST);
+    CHECK(!x.t.take_image_command(cmd));
+
+    // A program cannot pile them up without end.
+    for (int i = 0; i < 500; ++i) x.feed("\x1b]9999;zoom;in" ST);
+    int waiting = 0;
+    while (x.t.take_image_command(cmd)) ++waiting;
+    CHECK(waiting > 0 && waiting <= 64);
+}
+
+// Where the picture lies when it is looked at closer (zoom.h).
+void test_picture_view_geometry() {
+    // A picture of 4000 x 2000 in a box of 1000 x 600: fitted at a quarter.
+    const int   bw = 1000, bh = 600, pw = 4000, ph = 2000;
+    PictureView v;
+    CHECK(view_scale(v, bw, bh, pw, ph) == 0.25);
+    // A small picture is never enlarged to fit.
+    CHECK(fit_scale(bw, bh, 100, 50) == 1.0);
+
+    // One step closer about the middle: a quarter more, the middle stays.
+    zoom_view(v, 1, 0, 0, bw, bh, pw, ph);
+    CHECK(v.zoom == 0.25 * kZoomStep);
+    CHECK(v.cx == 0.5 && v.cy == 0.5);
+    // ...and one back: fitted again, exactly.
+    zoom_view(v, -1, 0, 0, bw, bh, pw, ph);
+    CHECK(v.zoom == 0);
+
+    // Closer about a point: that point of the picture stays under the pointer.
+    v = PictureView{};
+    const double px = 300, py = -100; // from the middle of the box
+    const double before_x = v.cx + px / (0.25 * pw);
+    zoom_view(v, 3, px, py, bw, bh, pw, ph);
+    const double after_x = v.cx + px / (v.zoom * pw);
+    CHECK(std::fabs(before_x - after_x) < 1e-9);
+
+    // On the way past 100% it stops there once.
+    v = PictureView{};
+    for (int i = 0; i < 7; ++i) zoom_view(v, 1, 0, 0, bw, bh, pw, ph); // 0.25 * 1.25^7 = 1.19
+    CHECK(v.zoom == 1.0);
+    // ...and it does not go on for ever.
+    for (int i = 0; i < 100; ++i) zoom_view(v, 1, 0, 0, bw, bh, pw, ph);
+    CHECK(v.zoom == kZoomMax);
+
+    // Pixel for pixel; for a picture that fits that way, fitted is the same.
+    real_size_view(v, bw, bh, pw, ph);
+    CHECK(v.zoom == 1.0);
+    real_size_view(v, bw, bh, 100, 50);
+    CHECK(v.zoom == 0);
+
+    // Moving over it stops at its edges: at 100% the box shows a quarter of the
+    // width, so the middle of the view stays an eighth away from either side.
+    real_size_view(v, bw, bh, pw, ph);
+    pan_view(v, -100000, 0, bw, bh, pw, ph);
+    CHECK(std::fabs(v.cx - 0.125) < 1e-9);
+    pan_view(v, 100000, 100000, bw, bh, pw, ph);
+    CHECK(std::fabs(v.cx - 0.875) < 1e-9);
+    CHECK(std::fabs(v.cy - (1.0 - 300.0 / 2000.0)) < 1e-9);
+    pan_view(v, -400, 0, bw, bh, pw, ph); // 400 pixels of the screen are 400 of the picture's 4000
+    CHECK(std::fabs(v.cx - 0.775) < 1e-9);
+
+    // A fitted picture does not move, and one narrower than the box stays in the middle.
+    v = PictureView{};
+    pan_view(v, 50, 50, bw, bh, pw, ph);
+    CHECK(v.zoom == 0 && v.cx == 0.5);
+    v.zoom = 2.0; // 200 x 4000 pixels on screen for a picture of 100 x 2000
+    v.cx = 0.9;
+    clamp_view(v, bw, bh, 100, 2000);
+    CHECK(v.cx == 0.5);
+}
+
 // What Far's plugin says about the history, and that it counts only while the
 // program takes the mouse.
 void test_scroll_hint() {
@@ -948,6 +1062,8 @@ const TestCase kTests[] = {
     {"progress report", test_progress_report},
     {"folder report", test_folder_report},
     {"picture requests", test_picture_requests},
+    {"picture view words", test_picture_view_words},
+    {"picture view geometry", test_picture_view_geometry},
     {"scroll hint", test_scroll_hint},
     {"kept colours", test_kept_colors},
     {"pinned clock", test_pinned_clock},

@@ -10,6 +10,7 @@
 #include "renderer.h"
 #include "resource.h"
 #include "terminal.h"
+#include "zoom.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -78,9 +79,13 @@ struct Overlay {
     std::vector<uint8_t> mask;  // scratch for painting
 
     std::unique_ptr<DecodedImage> image; // null until the first decode arrives
+    uint64_t                      image_for = 0; // the request (id) it was decoded for: not this one while the next picture loads
     uint64_t                      pixels_id = 0;
     int                           decode_cell_w = 0; // cell size the last decode was asked for
     int                           decode_cell_h = 0;
+
+    PictureView view;           // how close it is looked at, and where (zoom.h)
+    bool        detail = false; // decoded for looking closer: as many of its own pixels as are allowed
 };
 
 // One tab: a child process on its own pseudoconsole, and everything that belongs to it.

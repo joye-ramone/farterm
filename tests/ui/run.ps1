@@ -90,13 +90,22 @@ function New-FarSetup {
     $fresh = -not (Test-Path "$prof\generalconfig.db")
     New-Item -ItemType Directory -Force "$prof\Plugins", "$WorkDir\pictures", "$WorkDir\other" | Out-Null
     if (Test-Path "$prof\Plugins\FarTermQView") { Remove-Item "$prof\Plugins\FarTermQView" -Recurse -Force }   # the plugin's name before v0.1.2
-    Copy-Item $plugin "$prof\Plugins" -Recurse -Force
+    # The Far of the test before may still be on its way out, with the plugin open.
+    foreach ($try in 1..20) { try { Copy-Item $plugin "$prof\Plugins" -Recurse -Force -ErrorAction Stop; break } catch { if ($try -eq 20) { throw }; Start-Sleep -Milliseconds 250 } }
     # The picture is orange, a colour no console text has, with a white disc.
     Add-Type -AssemblyName System.Drawing
     $bmp = New-Object Drawing.Bitmap 640, 400
     $g = [Drawing.Graphics]::FromImage($bmp)
     $g.Clear([Drawing.Color]::FromArgb(255, 128, 0)); $g.FillEllipse([Drawing.Brushes]::White, 220, 100, 200, 200)
     $g.Dispose(); $bmp.Save("$WorkDir\pictures\a_picture.png", [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    # A second one, wider than any window: green and magenta halves, an orange square in the top left corner.
+    $bmp = New-Object Drawing.Bitmap 3000, 1500
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    $g.Clear([Drawing.Color]::FromArgb(0, 160, 0))
+    $magenta = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(200, 0, 200)); $orange = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(255, 128, 0))
+    $g.FillRectangle($magenta, 1500, 0, 1500, 1500); $g.FillRectangle($orange, 0, 0, 300, 300)
+    $magenta.Dispose(); $orange.Dispose()
+    $g.Dispose(); $bmp.Save("$WorkDir\pictures\b_wide.png", [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
     if ($fresh) {
         # Far's first start with a new profile is slow and loses the keys typed meanwhile: get it over with.
         $ini = New-Ini 'far.ini' @("far = $command") 'far'
@@ -340,6 +349,35 @@ $tests['far: picture under a dialog repaints the same'] = {
     if ($bad) { return "after moving: $bad" }
     $orange = Get-OrangeCount "$WorkDir\farpic_s5.png"
     if ($orange -lt 1000) { return "no picture in the Quick View panel ($orange orange pixels counted, see $WorkDir\farpic_s5.png)" }
+}
+
+# F3 on a picture: the plugin shows it over the whole window; keys and the mouse look closer and move over it.
+$tests['far: F3 shows a picture over the whole window'] = {
+    $farCmd = New-FarSetup
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
+    $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
+    $t = '{CLIENT:1089:595}{SLEEP:1500}{DOWN}{SLEEP:300}{VK:114}{SLEEP:1500}{SHOT:1}' +   # F3 on a_picture.png
+         '{VK:34}{SLEEP:1500}{SHOT:2}' +                    # PgDn: b_wide.png, the whole of it
+         '{WHEELUP:3:40:80}{SLEEP:1500}{SHOT:3}' +          # the wheel over its orange corner: closer, the corner stays
+         '{DRAG:600:300:300:300}{SLEEP:800}{SHOT:4}' +      # dragged to the left: the corner is out of the window
+         '{VK:106}{SLEEP:1200}{SHOT:5}' +                   # *: the whole picture again
+         '{VK:111}{SLEEP:1500}{VK:39}{VK:39}{VK:39}{VK:39}{VK:39}{VK:39}{VK:39}{VK:39}{VK:39}{VK:39}{VK:39}{VK:39}{SLEEP:800}{SHOT:6}' +   # /: real size, then to the right
+         '{VK:106}{SLEEP:600}{CLIENT:900:500}{SLEEP:2500}{SHOT:7}' +   # whole again; the window made smaller
+         '{ESC}{SLEEP:1200}{SHOT:8}{F10}{SLEEP:600}{ENTER}{SLEEP:800}'
+    $r = Invoke-Drive 'farview' $ini $t -StartWaitMs 3000 -StartTitle '} - Far'
+    $script:last = $r
+    $n = 1..8 | ForEach-Object { Get-OrangeCount "$WorkDir\farview_s$_.png" }
+    $seen = "orange pixels counted in the eight photographs: $($n -join ', ') (see $WorkDir\farview_s*.png)"
+    # Every third pixel each way is counted: 640 x 400 less the disc is about 25000; the corner square is 108 pixels a side when the picture is whole.
+    if ($n[0] -lt 22000 -or $n[0] -gt 27000) { return "F3 should show the first picture whole, in its own size; $seen" }
+    if ($n[1] -lt 900 -or $n[1] -gt 1700) { return "PgDn should show the second picture, whole; $seen" }
+    # The point under the pointer stays: the square is 211 pixels a side now, 38 of them left of the window and 17 above it.
+    if ($n[2] -lt 3300 -or $n[2] -gt 4100) { return "three steps closer about a point in the corner should keep that point in place; $seen" }
+    if ($n[3] -gt 50) { return "dragged 300 pixels to the left, the corner should be out of the window; $seen" }
+    if ($n[4] -lt 900 -or $n[4] -gt 1700) { return "* should show the whole picture again; $seen" }
+    if ($n[5] -gt 50) { return "at real size and moved to the right there should be no corner; $seen" }
+    if ($n[6] -lt 500 -or $n[6] -gt 1700) { return "in the smaller window the picture should be whole; $seen" }
+    if ($n[7] -gt 0) { return "after Esc the picture should be gone; $seen" }
 }
 
 $tests['far: started from cmd, its screen stays out of history'] = {

@@ -17,7 +17,8 @@ ctest --test-dir build             the same, through CTest
 What it covers: text, colours and wide characters; history, its limit and
 scrolling; wrapped lines and the re-wrap of history at a new width; search;
 the alternate screen; title, progress and folder reports, with the folder
-names that must be refused; picture requests, whole, in pieces and malformed;
+names that must be refused; picture requests, whole, in pieces and malformed,
+and the words that look closer at a picture, with where it then lies;
 mouse and focus reports; what is marked for redrawing; random bytes.
 
 A new test is a function and a line in the `kTests` table at the end of the file.

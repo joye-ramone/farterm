@@ -903,9 +903,9 @@ bool Terminal::take_damage(std::vector<uint8_t>& rows, bool& all) {
 }
 
 bool Terminal::take_image_command(ImageCommand& out) {
-    if (!image_cmd_pending_) return false;
-    image_cmd_pending_ = false;
-    out = std::move(image_cmd_);
+    if (image_cmds_.empty()) return false;
+    out = std::move(image_cmds_.front());
+    image_cmds_.erase(image_cmds_.begin());
     return true;
 }
 
@@ -960,6 +960,31 @@ bool read_field(const std::string& s, size_t& pos, int& out) {
     out = value;
     return true;
 }
+
+// Reads a decimal field of 1-4 digits, with or without a minus sign, ending
+// at `end` (';', or '\0' for the end of the text).
+bool read_signed(const std::string& s, size_t& pos, int& out, char end) {
+    const bool minus = pos < s.size() && s[pos] == '-';
+    if (minus) ++pos;
+    int    value = 0;
+    size_t digits = 0;
+    while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9' && digits < 4) {
+        value = value * 10 + (s[pos] - '0');
+        ++pos;
+        ++digits;
+    }
+    if (digits == 0) return false;
+    if (end == '\0') {
+        if (pos != s.size()) return false;
+    } else {
+        if (pos >= s.size() || s[pos] != end) return false;
+        ++pos;
+    }
+    out = minus ? -value : value;
+    return true;
+}
+
+constexpr size_t kMaxViewWords = 64; // waiting to be taken; a program cannot pile up more
 
 } // namespace
 
@@ -1061,8 +1086,40 @@ void Terminal::parse_dir_osc() {
 void Terminal::parse_image_osc() {
     const std::string& s = osc_buf_;
     if (s == "clr") {
-        image_cmd_ = ImageCommand{};
-        image_cmd_pending_ = true;
+        image_cmds_.assign(1, ImageCommand{});
+        return;
+    }
+    // "zoom;in", "zoom;out" (each may go on ";col;row": the cell to keep in
+    // place), "zoom;fit", "zoom;real", "pan;dx;dy" in cells.
+    if (s.compare(0, 5, "zoom;") == 0 || s.compare(0, 4, "pan;") == 0) {
+        ImageCommand cmd;
+        cmd.clear = false;
+        int          n[2] = {0, 0};
+        const size_t numbers = s.compare(0, 4, "pan;") == 0 ? 3 : s.find(';', 5);
+        bool         with_numbers = numbers != std::string::npos;
+        if (with_numbers) {
+            size_t pos = numbers + 1;
+            if (!read_signed(s, pos, n[0], ';') || !read_signed(s, pos, n[1], '\0') || pos != s.size()) return;
+        }
+        const std::string word = s[0] == 'p' ? "pan" : s.substr(5, with_numbers ? numbers - 5 : std::string::npos);
+        if (word == "pan") {
+            cmd.view = ViewOp::Pan;
+            cmd.dx = n[0];
+            cmd.dy = n[1];
+        } else if (word == "in" || word == "out") {
+            cmd.view = ViewOp::Zoom;
+            cmd.steps = word == "in" ? 1 : -1;
+            if (with_numbers) {
+                if (n[0] < 0 || n[1] < 0) return;
+                cmd.at_col = n[0];
+                cmd.at_row = n[1];
+            }
+        } else if ((word == "fit" || word == "real") && !with_numbers) {
+            cmd.view = word == "fit" ? ViewOp::Fit : ViewOp::RealSize;
+        } else {
+            return;
+        }
+        if (image_cmds_.size() < kMaxViewWords) image_cmds_.push_back(std::move(cmd));
         return;
     }
     if (s.compare(0, 6, "scroll") == 0) { // "scroll;0", "scroll;1"; anything else takes the word back
@@ -1118,8 +1175,7 @@ void Terminal::parse_image_osc() {
     cmd.path.resize(static_cast<size_t>(n));
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data() + pos, in_len, cmd.path.data(), n);
 
-    image_cmd_ = std::move(cmd);
-    image_cmd_pending_ = true;
+    image_cmds_.assign(1, std::move(cmd));
 }
 
 // --- libvterm callbacks ---

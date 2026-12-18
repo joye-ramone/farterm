@@ -23,6 +23,7 @@ struct Config {
     bool            copy_on_select = false;
     bool            confirm_close = false; // ask before closing a window with several tabs
     std::wstring    command;               // what a tab runs; empty = %COMSPEC%
+    bool            far_view = true;       // [far] view: F3 on a picture in Far shows it (the plugin does)
 
     std::vector<TabProfile>   profiles;    // [profiles], in file order
     std::vector<std::wstring> open;        // [tabs] open: profiles opened at start

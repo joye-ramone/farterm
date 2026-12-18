@@ -31,6 +31,9 @@ enum class CursorShape { Block, Underline, Bar };
 // What a program says about a long job it is doing (OSC 9;4).
 enum class ProgressState { None, Normal, Error, Indeterminate, Paused };
 
+// A word about the picture that is shown: look closer, move over it.
+enum class ViewOp { None, Zoom, Fit, RealSize, Pan };
+
 struct ImageCommand {
     bool         clear = true;
     int          col = 0;
@@ -38,6 +41,13 @@ struct ImageCommand {
     int          cols = 0;
     int          rows = 0;
     std::wstring path;
+
+    ViewOp view = ViewOp::None; // not None: nothing above counts
+    int    steps = 0;           // Zoom: steps closer, or back if negative...
+    int    at_col = -1;         // ...about this cell of the grid; -1: about the middle of the picture's box
+    int    at_row = -1;
+    int    dx = 0;              // Pan: cells to the right and down
+    int    dy = 0;
 };
 
 // What the configuration can change about a terminal.
@@ -165,8 +175,9 @@ public:
     // What has to be redrawn since the last call: everything (`all`), or the
     // window rows flagged in `rows` (one byte per row). False if nothing changed.
     bool take_damage(std::vector<uint8_t>& rows, bool& all);
-    // The most recent image request since the last call, if any. Only one image
-    // exists at a time, so older requests are simply superseded.
+    // The next image request, if any. Only one image exists at a time, so a
+    // request for one supersedes everything before it; the words about the
+    // picture that is shown (ViewOp) follow it in the order they came.
     bool take_image_command(ImageCommand& out);
     // What the program reports about itself: the progress of a long job
     // (OSC 9;4;state;percent) and the folder it is in (OSC 9;9;path, or
@@ -284,6 +295,5 @@ private:
     int           progress_percent_ = 0;
     std::wstring  reported_dir_;
     bool          report_changed_ = false;
-    ImageCommand image_cmd_;
-    bool         image_cmd_pending_ = false;
+    std::vector<ImageCommand> image_cmds_;
 };

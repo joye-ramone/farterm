@@ -11,6 +11,16 @@
 // later draws something else there, so dialogs, menus, Ctrl+O and the viewer
 // need no handling here.
 //
+// F3 on a picture in a file panel shows it over the whole window instead of
+// opening Far's viewer on it: a dialog of Far's that fills the screen, black,
+// with the picture asked for in the same way. Its keys and the mouse turn into
+// words about the picture, which the terminal keeps the state of:
+//
+//     OSC 9999 ; zoom ; in ST     closer; "out" back; either may go on "; col ; row",
+//                                 the cell that stays in place (the pointer's)
+//     OSC 9999 ; zoom ; fit ST    the whole picture; "real": pixel for pixel
+//     OSC 9999 ; pan ; dx ; dy ST over the picture, in cells to the right and down
+//
 // It also tells the terminal what its history is to Far at the moment:
 //
 //     OSC 9999 ; scroll ; 0 ST    Far's own screen fills the window (panels, editor, a dialog)
@@ -35,9 +45,12 @@
 
 #include <cwchar>
 #include <string>
+#include <vector>
 
 // {FB6B119A-37A3-4808-99C0-F2717334C0AF}
 DEFINE_GUID(kPluginGuid, 0xfb6b119a, 0x37a3, 0x4808, 0x99, 0xc0, 0xf2, 0x71, 0x73, 0x34, 0xc0, 0xaf);
+// {5D0E2C0B-6D53-4C0E-9B55-0A3C2E0F7A61}
+DEFINE_GUID(kViewDialogGuid, 0x5d0e2c0b, 0x6d53, 0x4c0e, 0x9b, 0x55, 0x0a, 0x3c, 0x2e, 0x0f, 0x7a, 0x61);
 
 namespace {
 
@@ -49,6 +62,9 @@ std::wstring      g_shown;           // the request the terminal has now; empty 
 int               g_scroll = -1;     // what the terminal was told about its history; -1 = nothing yet
 int               g_clock = 0;       // ...and about the cells of Far's clock
 int               g_keybar = 0;      // ...and the rows of its key bar
+bool              g_view_on = true;  // F3 on a picture shows it (FARTERM_VIEW=0 leaves F3 to Far)
+bool              g_view_wanted = false; // F3 was taken from Far: the view opens once Far is idle
+bool              g_viewing = false;     // the view is open
 
 // Formats WIC can open on a stock Windows 11 (some through Store codecs).
 const wchar_t* const kImageExtensions[] = {
@@ -227,6 +243,256 @@ void evaluate_later() {
     g_far.AdvControl(&kPluginGuid, ACTL_SYNCHRO, 0, nullptr);
 }
 
+// --- The view: a picture over the whole window ---
+
+// The file at `index` of the active panel, if it is a picture the terminal
+// will take: a file on a drive, by its full name.
+bool panel_picture(size_t index, const std::wstring& dir, std::wstring& path) {
+    const intptr_t size = g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELITEM, static_cast<intptr_t>(index), nullptr);
+    if (size <= 0) return false;
+    std::vector<char>     buffer(static_cast<size_t>(size));
+    FarGetPluginPanelItem get{sizeof(get), static_cast<size_t>(size), reinterpret_cast<PluginPanelItem*>(buffer.data())};
+    if (!g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELITEM, static_cast<intptr_t>(index), &get)) return false;
+    const PluginPanelItem& item = *get.Item;
+    if (!item.FileName || (item.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    const std::wstring name = item.FileName;
+    const bool         full = name.size() > 2 && name[1] == L':';
+    path = full ? name : dir + name;
+    return path.size() > 3 && path[1] == L':' && path[2] == L'\\' && is_image_name(path) && is_safe_for_osc(path);
+}
+
+// The folder of the active panel, ending in a backslash; empty if it has none
+// that files can be named in.
+std::wstring panel_dir(const PanelInfo& info) {
+    if ((info.Flags & PFLAGS_PLUGIN) && !(info.Flags & PFLAGS_REALNAMES)) return {};
+    const intptr_t size = g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELDIRECTORY, 0, nullptr);
+    if (size <= 0) return {};
+    std::vector<char> buffer(static_cast<size_t>(size));
+    auto*             got = reinterpret_cast<FarPanelDirectory*>(buffer.data());
+    got->StructSize = sizeof(FarPanelDirectory);
+    if (!g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELDIRECTORY, size, got) || !got->Name) return {};
+    std::wstring dir = got->Name;
+    if (!dir.empty() && dir.back() != L'\\') dir += L'\\';
+    return dir;
+}
+
+// The active panel, if F3 there is about a file: the panels on top, a file panel.
+bool file_panel(PanelInfo& info) {
+    WindowType window{};
+    window.StructSize = sizeof(window);
+    if (!g_far.AdvControl(&kPluginGuid, ACTL_GETWINDOWTYPE, 0, &window) || window.Type != WTYPE_PANELS) return false;
+    info = PanelInfo{};
+    info.StructSize = sizeof(info);
+    return g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELINFO, 0, &info) && info.PanelType == PTYPE_FILEPANEL &&
+           info.ItemsNumber > 0 && info.CurrentItem < info.ItemsNumber;
+}
+
+// Whether F3 now would be on a picture.
+bool picture_under_cursor() {
+    PanelInfo info{};
+    if (!file_panel(info)) return false;
+    std::wstring path;
+    return panel_picture(info.CurrentItem, panel_dir(info), path);
+}
+
+struct View {
+    std::wstring        dir;
+    std::vector<size_t> pictures; // the panel's pictures, by their place in the panel
+    size_t              at = 0;   // the one shown, in `pictures`
+    int                 cols = 0;
+    int                 rows = 0;
+    std::wstring        title;
+    bool                dragging = false; // the left button is down: the picture goes with the pointer
+    COORD               drag_at{};
+};
+
+constexpr int kViewPicture = 0; // the dialog's items
+constexpr int kViewTitle = 1;
+
+FarColor console_colour(unsigned fg, unsigned bg) {
+    FarColor colour{};
+    colour.Flags = FCF_FG_4BIT | FCF_BG_4BIT;
+    colour.ForegroundColor = 0xFF000000u | fg;
+    colour.BackgroundColor = 0xFF000000u | bg;
+    return colour;
+}
+
+// The top row: the file's name and which of the folder's pictures it is. Far
+// draws its clock over the right end of that row, which is why the row is
+// there and not the picture.
+void view_title(View& view) {
+    std::wstring path;
+    panel_picture(view.pictures[view.at], view.dir, path);
+    const size_t slash = path.find_last_of(L'\\');
+    view.title = L" " + (slash == std::wstring::npos ? path : path.substr(slash + 1)) + L"   " +
+                 std::to_wstring(view.at + 1) + L"/" + std::to_wstring(view.pictures.size());
+    const size_t width = static_cast<size_t>(view.cols);
+    if (view.title.size() < width) view.title.append(width - view.title.size(), L' ');
+    view.title.resize(width);
+}
+
+// Asks the terminal for the picture, under the title row.
+void view_send(const View& view) {
+    std::wstring path;
+    if (!panel_picture(view.pictures[view.at], view.dir, path)) return;
+    g_shown = L"img;0;1;" + std::to_wstring(view.cols) + L';' + std::to_wstring(view.rows - 1) + L';' + path;
+    send(g_shown);
+}
+
+void view_show(HANDLE dlg, View& view, size_t at) {
+    if (at == view.at || at >= view.pictures.size()) return;
+    view.at = at;
+    view_title(view);
+    g_far.SendDlgMessage(dlg, DM_SETTEXTPTR, kViewTitle, const_cast<wchar_t*>(view.title.c_str()));
+    view_send(view);
+}
+
+void view_key(HANDLE dlg, View& view, const KEY_EVENT_RECORD& key) {
+    if (!key.bKeyDown) return;
+    const size_t last = view.pictures.size() - 1;
+    const int    across = view.cols / 10 > 2 ? view.cols / 10 : 2; // about the same on screen as `down` rows
+    const int    down = across / 2;
+    const auto   pan = [](int dx, int dy) { send(L"pan;" + std::to_wstring(dx) + L';' + std::to_wstring(dy)); };
+    switch (key.wVirtualKeyCode) {
+    case VK_ESCAPE:
+    case VK_F3:
+    case VK_F10:
+    case VK_RETURN: g_far.SendDlgMessage(dlg, DM_CLOSE, -1, nullptr); break;
+    case VK_NEXT:
+    case VK_SPACE: view_show(dlg, view, view.at < last ? view.at + 1 : last); break;
+    case VK_PRIOR:
+    case VK_BACK: view_show(dlg, view, view.at > 0 ? view.at - 1 : 0); break;
+    case VK_HOME: view_show(dlg, view, 0); break;
+    case VK_END: view_show(dlg, view, last); break;
+    case VK_ADD:
+    case VK_OEM_PLUS: send(L"zoom;in"); break;
+    case VK_SUBTRACT:
+    case VK_OEM_MINUS: send(L"zoom;out"); break;
+    case VK_MULTIPLY:
+    case '0': send(L"zoom;fit"); break;
+    case VK_DIVIDE:
+    case '1': send(L"zoom;real"); break;
+    case VK_LEFT: pan(-across, 0); break;
+    case VK_RIGHT: pan(across, 0); break;
+    case VK_UP: pan(0, -down); break;
+    case VK_DOWN: pan(0, down); break;
+    default: break;
+    }
+}
+
+void view_mouse(View& view, const MOUSE_EVENT_RECORD& mouse) {
+    const COORD at = mouse.dwMousePosition;
+    if (mouse.dwEventFlags & MOUSE_WHEELED) {
+        const bool closer = static_cast<short>(HIWORD(mouse.dwButtonState)) > 0;
+        send(std::wstring(closer ? L"zoom;in;" : L"zoom;out;") + std::to_wstring(at.X < 0 ? 0 : at.X) + L';' +
+             std::to_wstring(at.Y < 0 ? 0 : at.Y));
+        return;
+    }
+    const bool left = (mouse.dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED) != 0;
+    if (left && view.dragging && (at.X != view.drag_at.X || at.Y != view.drag_at.Y))
+        send(L"pan;" + std::to_wstring(view.drag_at.X - at.X) + L';' + std::to_wstring(view.drag_at.Y - at.Y));
+    view.dragging = left;
+    view.drag_at = at;
+}
+
+intptr_t WINAPI view_proc(HANDLE dlg, intptr_t msg, intptr_t param1, void* param2) {
+    auto* view = reinterpret_cast<View*>(g_far.SendDlgMessage(dlg, DM_GETDLGDATA, 0, nullptr));
+    switch (msg) {
+    case DN_INITDIALOG:
+        g_far.SendDlgMessage(dlg, DM_SETINPUTNOTIFY, TRUE, nullptr); // every key and the mouse come as DN_INPUT
+        break;
+    case DN_CTLCOLORDIALOG:
+        *static_cast<FarColor*>(param2) = console_colour(7, 0);
+        return TRUE;
+    case DN_CTLCOLORDLGITEM: {
+        auto* colours = static_cast<FarDialogItemColors*>(param2);
+        for (size_t i = 0; i < colours->ColorsCount; ++i) colours->Colors[i] = console_colour(7, 0);
+        return TRUE;
+    }
+    case DN_RESIZECONSOLE: {
+        if (!view) break;
+        COORD size = *static_cast<COORD*>(param2);
+        if (size.X < 4 || size.Y < 3) break;
+        view->cols = size.X;
+        view->rows = size.Y;
+        view_title(*view);
+        g_far.SendDlgMessage(dlg, DM_ENABLEREDRAW, FALSE, nullptr);
+        COORD      origin{0, 0};
+        SMALL_RECT picture{0, 1, static_cast<SHORT>(size.X - 1), static_cast<SHORT>(size.Y - 1)};
+        SMALL_RECT title{0, 0, static_cast<SHORT>(size.X - 1), 0};
+        g_far.SendDlgMessage(dlg, DM_RESIZEDIALOG, 0, &size);
+        g_far.SendDlgMessage(dlg, DM_MOVEDIALOG, TRUE, &origin);
+        g_far.SendDlgMessage(dlg, DM_SETITEMPOSITION, kViewPicture, &picture);
+        g_far.SendDlgMessage(dlg, DM_SETITEMPOSITION, kViewTitle, &title);
+        g_far.SendDlgMessage(dlg, DM_SETTEXTPTR, kViewTitle, const_cast<wchar_t*>(view->title.c_str()));
+        g_far.SendDlgMessage(dlg, DM_ENABLEREDRAW, TRUE, nullptr);
+        view_send(*view); // the terminal dropped the picture with the old grid
+        return TRUE;
+    }
+    case DN_INPUT: {
+        if (!view) break;
+        const INPUT_RECORD& rec = *static_cast<const INPUT_RECORD*>(param2);
+        if (rec.EventType == KEY_EVENT) view_key(dlg, *view, rec.Event.KeyEvent);
+        if (rec.EventType == MOUSE_EVENT) view_mouse(*view, rec.Event.MouseEvent);
+        return FALSE; // nothing is left for the dialog to do with it
+    }
+    default: break;
+    }
+    return g_far.DefDlgProc(dlg, msg, param1, param2);
+}
+
+// F3 was on a picture: shows it until Esc.
+void show_view() {
+    PanelInfo info{};
+    if (!file_panel(info)) return;
+    View view;
+    view.dir = panel_dir(info);
+    std::wstring path;
+    for (size_t i = 0; i < info.ItemsNumber; ++i) {
+        if (!panel_picture(i, view.dir, path)) continue;
+        if (i == info.CurrentItem) view.at = view.pictures.size();
+        view.pictures.push_back(i);
+    }
+    if (view.pictures.empty() || view.pictures[view.at] != info.CurrentItem) return;
+
+    SMALL_RECT screen{};
+    if (!g_far.AdvControl(&kPluginGuid, ACTL_GETFARRECT, 0, &screen)) return;
+    view.cols = screen.Right - screen.Left + 1;
+    view.rows = screen.Bottom - screen.Top + 1;
+    if (view.cols < 4 || view.rows < 3) return;
+    view_title(view);
+
+    FarDialogItem items[2]{};
+    items[kViewPicture].Type = DI_USERCONTROL; // draws nothing; it is what has the keyboard
+    items[kViewPicture].Y1 = 1;
+    items[kViewPicture].X2 = view.cols - 1;
+    items[kViewPicture].Y2 = view.rows - 1;
+    items[kViewPicture].Flags = DIF_FOCUS;
+    items[kViewTitle].Type = DI_TEXT;
+    items[kViewTitle].X2 = view.cols - 1;
+    items[kViewTitle].Data = view.title.c_str();
+    const HANDLE dlg = g_far.DialogInit(&kPluginGuid, &kViewDialogGuid, 0, 0, view.cols - 1, view.rows - 1, nullptr, items, 2,
+                                        0, FDLG_NODRAWSHADOW, view_proc, &view);
+    if (dlg == INVALID_HANDLE_VALUE) return;
+
+    // The terminal is told first that the screen is Far's own (no history under
+    // it, the wheel goes to Far), then which picture.
+    if (g_scroll != 0) {
+        send(L"scroll;0");
+        g_scroll = 0;
+    }
+    view_send(view);
+    g_viewing = true;
+    g_far.DialogRun(dlg);
+    g_viewing = false;
+    g_far.DialogFree(dlg);
+
+    // The panel's cursor is left on the picture last looked at.
+    PanelRedrawInfo redraw{sizeof(redraw), view.pictures[view.at], info.TopPanelItem};
+    g_far.PanelControl(PANEL_ACTIVE, FCTL_REDRAWPANEL, 0, &redraw);
+    evaluate(); // takes the picture away, or puts back the Quick View panel's
+}
+
 } // namespace
 
 void WINAPI GetGlobalInfoW(GlobalInfo* info) {
@@ -235,7 +501,7 @@ void WINAPI GetGlobalInfoW(GlobalInfo* info) {
     info->Version = MAKEFARVERSION(FARTERM_VERSION_MAJOR, FARTERM_VERSION_MINOR, FARTERM_VERSION_PATCH, FARTERM_VERSION_BUILD, VS_RELEASE);
     info->Guid = kPluginGuid;
     info->Title = L"farterm";
-    info->Description = L"For Far in the farterm terminal: pictures in Quick View; history and the colours of the output when the panels are off";
+    info->Description = L"For Far in the farterm terminal: pictures in Quick View and on F3; history and the colours of the output when the panels are off";
     info->Author = L"farterm";
 }
 
@@ -243,6 +509,7 @@ void WINAPI SetStartupInfoW(const PluginStartupInfo* info) {
     g_far = *info;
     wchar_t value[8];
     g_enabled = GetEnvironmentVariableW(L"FARTERM", value, 8) > 0;
+    g_view_on = !(GetEnvironmentVariableW(L"FARTERM_VIEW", value, 8) == 1 && value[0] == L'0');
     evaluate_later(); // the first word about the history, once Far is up
 }
 
@@ -262,6 +529,15 @@ intptr_t WINAPI ProcessViewerEventW(const ProcessViewerEventInfo* info) {
 // Those all start with input, so look again after each key, click or resize.
 intptr_t WINAPI ProcessConsoleInputW(ProcessConsoleInputInfo* info) {
     const INPUT_RECORD& rec = info->Rec;
+    // F3 on a picture is the plugin's: Far never sees the key.
+    constexpr DWORD kModifiers = SHIFT_PRESSED | LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED | LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED;
+    if (g_enabled && g_view_on && !g_viewing && rec.EventType == KEY_EVENT && rec.Event.KeyEvent.bKeyDown &&
+        rec.Event.KeyEvent.wVirtualKeyCode == VK_F3 && !(rec.Event.KeyEvent.dwControlKeyState & kModifiers) &&
+        picture_under_cursor()) {
+        g_view_wanted = true;
+        evaluate_later();
+        return 1;
+    }
     if (rec.EventType == WINDOW_BUFFER_SIZE_EVENT) {
         g_force = true; // the terminal drops its image when the grid changes
         evaluate_later();
@@ -269,12 +545,16 @@ intptr_t WINAPI ProcessConsoleInputW(ProcessConsoleInputInfo* info) {
                (rec.EventType == MOUSE_EVENT && rec.Event.MouseEvent.dwEventFlags != MOUSE_MOVED)) {
         evaluate_later();
     }
-    return 0; // never consumes input
+    return 0; // nothing else is taken from Far
 }
 
 intptr_t WINAPI ProcessSynchroEventW(const ProcessSynchroEventInfo* info) {
     if (info->Event == SE_COMMONSYNCHRO) {
         g_queued = false;
+        if (g_view_wanted && !g_viewing) {
+            g_view_wanted = false;
+            show_view();
+        }
         evaluate();
     }
     return 0;

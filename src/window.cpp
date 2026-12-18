@@ -266,7 +266,7 @@ static void drain_pty(App& app, Session& s) {
     s.term.feed(s.io_buf.data(), s.io_buf.size());
 
     ImageCommand cmd;
-    if (s.term.take_image_command(cmd)) apply_image_command(app, s, cmd);
+    while (s.term.take_image_command(cmd)) apply_image_command(app, s, cmd);
     if (s.term.take_title_changed()) {
         if (active) update_title(app);
         invalidate_bar(app); // the bar shows every tab's title

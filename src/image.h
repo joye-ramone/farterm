@@ -12,6 +12,8 @@ struct DecodedImage {
     bool                 ok = false;
     int                  width = 0;  // already scaled down to fit the requested box
     int                  height = 0;
+    int                  full_width = 0; // the picture's own size
+    int                  full_height = 0;
     std::vector<uint8_t> bgra;       // premultiplied BGRA32, width * height * 4
 };
 

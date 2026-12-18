@@ -167,6 +167,8 @@ void apply(Config& cfg, const std::wstring& section, const std::wstring& name, c
             parse_int(value, 0, 1000000, cfg.term.scrollback);
         else if (key == L"command")
             cfg.command = value;
+    } else if (section == L"far") {
+        if (key == L"view") parse_bool(value, cfg.far_view);
     }
 }
 

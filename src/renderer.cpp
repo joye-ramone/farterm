@@ -365,19 +365,31 @@ void Renderer::draw_overlay(const Terminal& term, const OverlayView& ov, POINT o
         overlay_bitmap_id_ = ov.pixels_id;
     }
 
-    // Fit inside the cell rectangle without enlarging, centred, on whole pixels.
+    // Fit inside the cell rectangle without enlarging, centred, on whole pixels
+    // - or as close and as far to one side as the view says (zoom.h).
     const int    box_w = ov.cols * cell_w_;
     const int    box_h = ov.rows * cell_h_;
-    const double scale = std::min({1.0, static_cast<double>(box_w) / ov.width, static_cast<double>(box_h) / ov.height});
-    const int    img_w = std::max(1, static_cast<int>(std::lround(ov.width * scale)));
-    const int    img_h = std::max(1, static_cast<int>(std::lround(ov.height * scale)));
+    const int    pic_w = ov.full_width > 0 ? ov.full_width : ov.width;
+    const int    pic_h = ov.full_height > 0 ? ov.full_height : ov.height;
+    const double scale = view_scale(ov.view, box_w, box_h, pic_w, pic_h);
+    const int    img_w = std::max(1, static_cast<int>(std::lround(pic_w * scale)));
+    const int    img_h = std::max(1, static_cast<int>(std::lround(pic_h * scale)));
     const float  box_x = static_cast<float>(origin.x + ov.col * cell_w_);
     const float  box_y = static_cast<float>(origin.y + ov.row * cell_h_);
-    const float  img_x = box_x + static_cast<float>((box_w - img_w) / 2);
-    const float  img_y = box_y + static_cast<float>((box_h - img_h) / 2);
+    const bool   fitted = ov.view.zoom <= 0;
+    const float  img_x = box_x + (fitted ? static_cast<float>((box_w - img_w) / 2)
+                                         : static_cast<float>(std::floor(box_w / 2.0 - ov.view.cx * img_w + 0.5)));
+    const float  img_y = box_y + (fitted ? static_cast<float>((box_h - img_h) / 2)
+                                         : static_cast<float>(std::floor(box_h / 2.0 - ov.view.cy * img_h + 0.5)));
     const D2D1_RECT_F dest = D2D1::RectF(img_x, img_y, img_x + static_cast<float>(img_w), img_y + static_cast<float>(img_h));
-    const auto        mode = (img_w == ov.width && img_h == ov.height) ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
-                                                                       : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
+    // Pixel for pixel, or each pixel a clean square when it is much enlarged;
+    // smoothed in between; and made smaller with care, where plain smoothing
+    // would leave a large photograph gritty.
+    const bool exact = img_w == ov.width && img_h == ov.height;
+    const bool squares = img_w >= ov.width * 2;
+    const auto mode = exact || squares ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> careful;
+    if (img_w < ov.width) target_.As(&careful);
 
     CellView cell;
     for (int r = 0; r < ov.rows; ++r) {
@@ -410,7 +422,10 @@ void Renderer::draw_overlay(const Terminal& term, const OverlayView& ov, POINT o
                                                      box_x + static_cast<float>(c * cell_w_),
                                                      y + static_cast<float>(cell_h_)),
                                          D2D1_ANTIALIAS_MODE_ALIASED);
-            target_->DrawBitmap(overlay_bitmap_.Get(), dest, 1.0f, mode);
+            if (careful)
+                careful->DrawBitmap(overlay_bitmap_.Get(), &dest, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
+            else
+                target_->DrawBitmap(overlay_bitmap_.Get(), dest, 1.0f, mode);
             target_->PopAxisAlignedClip();
 
             // Cells in a dialog's shadow: the picture stays, at half brightness.

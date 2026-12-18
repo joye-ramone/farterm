@@ -1,9 +1,11 @@
 #pragma once
 
 #include "terminal.h"
+#include "zoom.h"
 
 #include <windows.h>
 #include <d2d1.h>
+#include <d2d1_1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
 
@@ -12,7 +14,8 @@
 #include <vector>
 
 // An image laid over a rectangle of cells. The image is fitted inside the
-// rectangle (never enlarged) and centred; `mask` says which cells it may cover.
+// rectangle (never enlarged) and centred, unless `view` says to look closer;
+// `mask` says which cells it may cover.
 struct OverlayView {
     int            col = 0;
     int            row = 0;
@@ -23,6 +26,9 @@ struct OverlayView {
     int            width = 0;
     int            height = 0;
     uint64_t       pixels_id = 0;    // changes whenever the pixels do
+    int            full_width = 0;   // the picture's own size, which `view` is about
+    int            full_height = 0;
+    PictureView    view;
 };
 
 // A part of the title bar.

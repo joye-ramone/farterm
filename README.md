@@ -238,6 +238,52 @@ sequence.
 The plugin is active only when the `FARTERM` environment variable is set, which
 farterm does for its children.
 
+### Pictures on F3
+
+With the plugin, `F3` on a picture in a file panel shows it over the whole
+window instead of opening Far's viewer on it. The top row has the file's name
+and which of the folder's pictures it is (and Far's clock); the rest is the
+picture, the whole of it, never enlarged.
+
+| Key | What it does |
+| --- | --- |
+| `PgDn`, `Space` / `PgUp`, `Backspace` | the next / previous picture of the panel, in the panel's order |
+| `Home` / `End` | the first / last one |
+| `+` / `-`, the wheel | closer / back; the wheel keeps the point under the pointer in place |
+| `/` or `1` | real size: a pixel of the picture is a pixel of the screen |
+| `*` or `0` | the whole picture again |
+| arrows, dragging | move over a picture that is larger than the window |
+| `Esc`, `F3`, `Enter`, `F10` | back to the panels, the cursor on the picture last shown |
+
+Any other file, and `F3` with `Shift`, `Ctrl` or `Alt`, is Far's as before. So
+are files the terminal would not take: those on a network path or inside an
+archive. The pictures are the kinds Windows itself can open (PNG, JPEG, BMP,
+GIF, TIFF, ICO, and WebP, HEIF, AVIF with their codecs installed); of an
+animation or a file of several pages, the first picture is shown.
+
+The view is a dialog of Far's that fills the screen and is black; the picture
+is asked for with the same `img` as in the Quick View panel. Keys and the mouse
+become words about the picture, and farterm keeps the state:
+
+```
+OSC 9999 ; zoom ; in ST            closer;  "out": back
+OSC 9999 ; zoom ; in ; col ; row ST   ...with that cell staying in place
+OSC 9999 ; zoom ; fit ST           the whole picture;  "real": pixel for pixel
+OSC 9999 ; pan ; dx ; dy ST        over the picture, in cells to the right and down
+```
+
+Looked at closer, the picture is decoded again with its own pixels (up to 24
+million of them; a larger one is scaled down to that), and with no more than
+the window needs once it is whole again.
+
+To leave `F3` to Far - or to another plugin, such as PictureView - put this in
+`farterm.ini`:
+
+```ini
+[far]
+view = no
+```
+
 ### The resize patch
 
 `far/patch/no-console-sync-under-pseudoconsole.patch` is a small change to Far's
@@ -350,7 +396,7 @@ make farterm call on a server of the sender's choosing.
 | `src/tabs.cpp` | Opening, closing, switching and moving tabs; the taskbar icon and progress. |
 | `src/input.cpp` | Keyboard (Win32 Input Mode, farterm's shortcuts), mouse, selection and clipboard. |
 | `src/entry.cpp` | Typing into the bar: a tab's name, the search text. |
-| `src/overlay.cpp` | The picture over the cells: when it shows and where it is cut away. |
+| `src/overlay.cpp` | The picture over the cells: when it shows and where it is cut away. `src/zoom.h`: where it lies when looked at closer. |
 | `src/conwin.cpp` | The window programs get from `GetConsoleWindow()`, made a part of farterm's window. |
 | `src/conpty.*` | One child process on a pseudoconsole. A reader thread queues output for the UI thread; a writer thread sends input, so the UI thread never waits on a pipe. |
 | `src/terminal.*` | Screen state (libvterm), farterm's own compact history, re-wrap on resize, search, the `OSC` extensions. |
@@ -363,7 +409,7 @@ make farterm call on a server of the sender's choosing.
 | `src/farterm.rc`, `src/farterm.ico` | The icon and the version information. `tools/make-icon.ps1` draws the icon. |
 | `tests/` | The tests: `unit/` without a window, `ui/` with real windows. |
 | `docs/` | Notes for later: free code signing, standard picture protocols. `conpty-probe.ps1` there shows what a console host does with given sequences on the way through ConPTY. |
-| `far/plugin/` | The Far plugin `farterm.dll`: pictures in Quick View, what the history is to Far, where its clock and key bar are. |
+| `far/plugin/` | The Far plugin `farterm.dll`: pictures in Quick View and on `F3`, what the history is to Far, where its clock and key bar are. |
 | `far/patch/` | The optional patch to Far (`far-patch` in the release zip). |
 | `third_party/libvterm` | libvterm 0.3.3, unmodified (MIT licence). |
 
@@ -417,6 +463,8 @@ summary of draw and key-to-frame times there when the window closes.
   cannot be: the console host passes the two brackets on ahead of the text they
   enclose.
 - A line that wrapped exactly at two spaces is taken for two lines when copied.
+- The picture view shows still pictures: no animation, one page of a file with
+  several. A picture of more than 24 million pixels is not seen pixel for pixel.
 
 ## Licence
 

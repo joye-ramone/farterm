@@ -116,6 +116,9 @@ bool decode(const Job& job, DecodedImage& out) {
                                      WICBitmapPaletteTypeMedianCut)))
         return false;
 
+    out.full_width = static_cast<int>(w);
+    out.full_height = static_cast<int>(h);
+
     ComPtr<IWICBitmapSource> source = converter;
     const double scale = std::min({1.0, static_cast<double>(job.max_width) / w, static_cast<double>(job.max_height) / h});
     if (scale < 1.0) {

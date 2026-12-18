@@ -3,6 +3,15 @@
 
 #include "app.h"
 
+namespace {
+
+// Looked at closer, a picture is decoded with its own pixels - up to this many,
+// which is 96 MB of them, and no side longer than a texture may be.
+constexpr double kDetailPixels = 24e6;
+constexpr double kDetailSide = 8192;
+
+} // namespace
+
 void clear_overlay(App& app, Session& s) {
     if (!s.overlay.active) return;
     s.overlay = Overlay{};
@@ -22,14 +31,69 @@ void request_decode(App& app, Session& s) {
     ov.decode_cell_h = app.renderer.cell_height();
     s.decode_id = ++app.next_decode_id;
     s.decode_for = ov.id;
-    if (decode_image_async(app.hwnd, kMsgImageDecoded, s.decode_id, ov.path, ov.cols * ov.decode_cell_w,
-                           ov.rows * ov.decode_cell_h))
+    int max_w = ov.cols * ov.decode_cell_w;
+    int max_h = ov.rows * ov.decode_cell_h;
+    if (ov.detail && ov.image && ov.image_for == ov.id) {
+        const double w = ov.image->full_width;
+        const double h = ov.image->full_height;
+        const double keep = std::min({1.0, std::sqrt(kDetailPixels / (w * h)), kDetailSide / w, kDetailSide / h});
+        max_w = std::max(max_w, static_cast<int>(std::ceil(w * keep)));
+        max_h = std::max(max_h, static_cast<int>(std::ceil(h * keep)));
+    }
+    if (decode_image_async(app.hwnd, kMsgImageDecoded, s.decode_id, ov.path, max_w, max_h))
         s.decoding = true;
     else
         clear_overlay(app, s);
 }
 
+// A word about the picture that is shown: closer, back, over to one side.
+static void apply_view_op(App& app, Session& s, const ImageCommand& cmd) {
+    Overlay& ov = s.overlay;
+    // Nothing to look closer at while the picture asked for is not there yet.
+    if (!ov.active || !ov.image || ov.image_for != ov.id || ov.image->full_width <= 0 || ov.image->full_height <= 0) return;
+
+    const int   cell_w = app.renderer.cell_width();
+    const int   cell_h = app.renderer.cell_height();
+    const int   box_w = ov.cols * cell_w;
+    const int   box_h = ov.rows * cell_h;
+    const int   pic_w = ov.image->full_width;
+    const int   pic_h = ov.image->full_height;
+    PictureView v = ov.view;
+    switch (cmd.view) {
+    case ViewOp::Zoom: {
+        double px = 0;
+        double py = 0;
+        if (cmd.at_col >= ov.col && cmd.at_col < ov.col + ov.cols && cmd.at_row >= ov.row && cmd.at_row < ov.row + ov.rows) {
+            px = (cmd.at_col - ov.col + 0.5) * cell_w - box_w / 2.0;
+            py = (cmd.at_row - ov.row + 0.5) * cell_h - box_h / 2.0;
+        }
+        zoom_view(v, cmd.steps, px, py, box_w, box_h, pic_w, pic_h);
+        break;
+    }
+    case ViewOp::Fit: v = PictureView{}; break;
+    case ViewOp::RealSize: real_size_view(v, box_w, box_h, pic_w, pic_h); break;
+    case ViewOp::Pan: pan_view(v, cmd.dx * cell_w, cmd.dy * cell_h, box_w, box_h, pic_w, pic_h); break;
+    case ViewOp::None: return;
+    }
+    if (v.zoom == ov.view.zoom && v.cx == ov.view.cx && v.cy == ov.view.cy) return;
+    ov.view = v;
+
+    // Closer than the pixels at hand allow: decode it with its own. Fitted
+    // again: with no more than the box needs, and the memory is given back.
+    const double have = static_cast<double>(ov.image->width) / pic_w;
+    const bool   wants_detail = v.zoom > 0 && (ov.detail || (have < 1.0 && v.zoom > have * 1.0001));
+    if (wants_detail != ov.detail) {
+        ov.detail = wants_detail;
+        request_decode(app, s);
+    }
+    if (&s == &cur(app)) invalidate_all(app);
+}
+
 void apply_image_command(App& app, Session& s, const ImageCommand& cmd) {
+    if (cmd.view != ViewOp::None) {
+        apply_view_op(app, s, cmd);
+        return;
+    }
     const int grid_cols = s.term.cols();
     const int grid_rows = s.term.rows();
     if (cmd.clear || cmd.col >= grid_cols || cmd.row >= grid_rows || !is_allowed_image_path(cmd.path)) {
@@ -52,6 +116,8 @@ void apply_image_command(App& app, Session& s, const ImageCommand& cmd) {
     ov.cols = cols;
     ov.rows = rows;
     ov.path = cmd.path;
+    ov.view = PictureView{}; // a new picture is seen whole
+    ov.detail = false;
     ov.pinned = false;
     ov.requested_at = GetTickCount64();
     SetTimer(app.hwnd, kSettleTimer, kSettleTickMs, nullptr);
@@ -135,6 +201,7 @@ void on_image_decoded(App& app, std::unique_ptr<DecodedImage> result) {
         return;
     }
     ov.image = std::move(result);
+    ov.image_for = ov.id;
     ov.pixels_id = ++app.next_pixels_id;
     if (&s == &cur(app)) invalidate_all(app);
 }
@@ -162,5 +229,10 @@ bool overlay_view(Session& s, OverlayView& view, const uint32_t* palette) {
     view.width = ov.image->width;
     view.height = ov.image->height;
     view.pixels_id = ov.pixels_id;
+    // The picture kept on screen while the next one loads is seen whole.
+    const bool current = ov.image_for == ov.id && ov.image->full_width > 0 && ov.image->full_height > 0;
+    view.full_width = ov.image->full_width > 0 ? ov.image->full_width : ov.image->width;
+    view.full_height = ov.image->full_height > 0 ? ov.image->full_height : ov.image->height;
+    view.view = current ? ov.view : PictureView{};
     return true;
 }
