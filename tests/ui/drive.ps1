@@ -7,7 +7,7 @@
 #
 # -Type is text to type, with commands in braces:
 #   {ENTER} {ESC} {TAB} {BACK} {UP} {DOWN} {LEFT} {RIGHT} {PGUP} {PGDN} {HOME} {END} {F1}..{F12}
-#   {CTRL:vk} {ALT:vk} {SHIFT:vk} {CTRLSHIFT:vk}     a key with modifiers, by virtual-key number
+#   {CTRL:vk} {ALT:vk} {SHIFT:vk} {CTRLSHIFT:vk} {ALTSHIFT:vk}   a key with modifiers, by virtual-key number
 #   {SLEEP:ms}
 #   {CLIENT:w:h}                                    resize so the client area is w x h pixels
 #   {CLICK:x:y} {DBLCLICK:x:y} {RCLICK:x:y} {MCLICK:x:y} {DRAG:x1:y1:x2:y2}   (client pixels)
@@ -118,6 +118,22 @@ public static class W {
     PostMessageW(h, sys ? 0x105u : 0x101u, (IntPtr)vk, (IntPtr)(lp | (1L << 30) | (1L << 31)));
     System.Threading.Thread.Sleep(80);
     s[modVk] = 0; s[modVkSided] = 0; SetKeyboardState(s);
+    AttachThreadInput(GetCurrentThreadId(), tid, false);
+    return "attached=" + attached;
+  }
+  // Alt+Shift+vk: a system key, as Alt makes it.
+  public static string Chord3(IntPtr h, uint vk) {
+    uint pid; uint tid = GetWindowThreadProcessId(h, out pid);
+    bool attached = AttachThreadInput(GetCurrentThreadId(), tid, true);
+    byte[] s = new byte[256]; GetKeyboardState(s);
+    s[0x12] = 0x80; s[0xA4] = 0x80; s[0x10] = 0x80; s[0xA0] = 0x80; SetKeyboardState(s);
+    uint sc = MapVirtualKeyW(vk, 0);
+    long lp = 1 | ((long)sc << 16) | (1L << 29);
+    PostMessageW(h, 0x104u, (IntPtr)vk, (IntPtr)lp);
+    System.Threading.Thread.Sleep(80);
+    PostMessageW(h, 0x105u, (IntPtr)vk, (IntPtr)(lp | (1L << 30) | (1L << 31)));
+    System.Threading.Thread.Sleep(80);
+    s[0x12] = 0; s[0xA4] = 0; s[0x10] = 0; s[0xA0] = 0; SetKeyboardState(s);
     AttachThreadInput(GetCurrentThreadId(), tid, false);
     return "attached=" + attached;
   }
@@ -273,6 +289,7 @@ try {
                 "icon$($arg): big=$hi small=$hs"
                 if ($hi -ne [IntPtr]::Zero) { $ic = [System.Drawing.Icon]::FromHandle($hi); $bm = $ic.ToBitmap(); $bm.Save(($Out -replace '\.png$', "_icon$arg.png")); $bm.Dispose() } }
             elseif ($name -eq 'CLOSE') { [void][W]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 800 }
+            elseif ($name -eq 'ALTSHIFT') { "chord alt+shift+$arg " + [W]::Chord3($h, [uint32]$arg) }
             elseif ($name -eq 'CTRLSHIFT') { "chord ctrl+shift+$arg " + [W]::Chord2($h, [uint32]$arg) }
             elseif ($name -eq 'RESTORE') { [void][W]::ShowWindow($h, 9); Start-Sleep -Milliseconds 400 }
             elseif ($name -eq 'MAXIMIZE') { throw 'MAXIMIZE would activate the window: use CLIENT'; Start-Sleep -Milliseconds 400 }

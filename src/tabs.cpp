@@ -174,7 +174,7 @@ void open_profile(App& app, int index) {
 void show_profile_menu(App& app) {
     std::vector<std::wstring> names;
     for (const TabProfile& profile : app.cfg.profiles) names.push_back(profile.name);
-    show_menu(app, std::move(names), bar_layout(app).new_x, app.renderer.top_inset(), PopupAction::OpenProfile);
+    show_menu(app, std::move(names), bar_layout(app).new_x, app.renderer.bar_px(), PopupAction::OpenProfile);
 }
 
 void switch_tab(App& app, int index) {

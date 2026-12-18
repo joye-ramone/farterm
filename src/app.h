@@ -203,6 +203,9 @@ struct App {
 
     bool      ready = false;
     bool      focused = false;
+    bool            fullscreen = false; // the whole screen, no frame and no bar (Alt+Shift+Enter)
+    WINDOWPLACEMENT windowed{};         // ...and where the window goes back to
+    DWORD           windowed_style = 0;
     wchar_t   key_char[512] = {}; // character sent with each key-down, replayed on its key-up
     UINT      swallow_up_vk = 0;  // key-up of a shortcut we handled ourselves
     bool      swallow_rbutton_up = false;
@@ -281,6 +284,7 @@ void grid_size(App& app, int& cols, int& rows);
 SIZE window_size_for_grid(App& app, int cols, int rows);
 void layout(App& app);
 void zoom(App& app, int steps);
+void toggle_fullscreen(App& app);
 void update_border(App& app);
 void set_bar_state(App& app, BarHit hot, BarHit down);
 void press_bar_part(App& app, BarHit part);

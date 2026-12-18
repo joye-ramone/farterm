@@ -177,6 +177,7 @@ Every key goes to the program in the tab, except these:
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | copy the selection / paste |
 | `Shift+PgUp` / `Shift+PgDn` | page through history (not in full-screen programs; in Far, with the panels off) |
 | `Ctrl`+wheel | zoom |
+| `Alt+Shift+Enter` | full screen and back: the whole screen, no frame, no bar (a search text or a tab's name is typed in a small box at the top right) |
 
 While text is selected, `Enter`, `Ctrl+C` or `Ctrl+Ins` copy it and `Esc` drops
 it.

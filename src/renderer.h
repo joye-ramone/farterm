@@ -134,9 +134,16 @@ public:
     void resize(UINT width, UINT height);
     void paint(const Terminal& term, const FrameInfo& frame);
 
-    // The title bar lives in a strip above the grid. Inset 0 = no bar.
+    // The title bar lives in a strip above the grid. Inset 0 = no bar...
     void set_top_inset(int pixels) { top_inset_ = pixels; }
     int  top_inset() const { return top_inset_; }
+    // ...unless only the box something is typed in is shown, over the top right
+    // corner of the grid (full screen, which has no bar).
+    void set_bar_over(bool over) { bar_over_ = over; }
+    bool bar_over() const { return bar_over_; }
+    int  bar_px() const { return bar_over_ ? bar_height() : top_inset_; } // the bar's height as it is now
+    RECT over_box() const;                                                 // that box
+    bool in_bar(int x, int y) const;                                       // is this point the bar's (or the box's)?
     int  bar_height() const;
     int  button_width() const; // one window button
     // Where things are in the bar, for `count` tabs.
@@ -225,6 +232,7 @@ private:
 
     std::wstring family_;
     int          top_inset_ = 0;
+    bool         bar_over_ = false;
     float font_pt_ = 12.0f;
     UINT  dpi_ = 96;
     float em_px_ = 16.0f;

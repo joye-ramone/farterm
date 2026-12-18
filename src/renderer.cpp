@@ -453,11 +453,11 @@ void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
 
     target_->BeginDraw();
     target_->SetTransform(D2D1::Matrix3x2F::Identity());
-    const bool has_bar = top_inset_ > 0 && frame.bar.tabs && !frame.bar.tabs->empty();
+    const bool has_bar = bar_px() > 0 && frame.bar.tabs && !frame.bar.tabs->empty();
     if (!only_rows) {
         target_->Clear(color(term.default_bg()));
-        if (has_bar) draw_bar(frame.bar, focused);
-    } else if (has_bar && frame.draw_bar) {
+        if (has_bar && !bar_over_) draw_bar(frame.bar, focused);
+    } else if (has_bar && !bar_over_ && frame.draw_bar) {
         draw_bar(frame.bar, focused);
     }
 
@@ -530,6 +530,9 @@ void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
         draw_overlay(term, *overlay, origin, only_rows);
     else
         overlay_bitmap_.Reset(); // nothing to show: give the pixels back
+
+    // The bar over the top of the grid: after the rows it covers, in full frames only.
+    if (has_bar && bar_over_ && !only_rows) draw_bar(frame.bar, focused);
 
     // Over everything else. Not in a frame of a few rows: a message dims what is
     // under it, and dimming twice what an earlier frame left would darken it more.

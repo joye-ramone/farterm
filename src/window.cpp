@@ -7,11 +7,21 @@ void invalidate_all(App& app) {
     InvalidateRect(app.hwnd, nullptr, FALSE);
 }
 
+// In full screen there is no bar. While a name or a search text is typed, the
+// box it is typed in shows alone, over the top right corner of the grid.
+static bool sync_bar(App& app) {
+    const bool over = app.fullscreen && app.entry != Entry::None;
+    if (over == app.renderer.bar_over()) return false;
+    app.renderer.set_bar_over(over);
+    return true;
+}
+
 void invalidate_bar(App& app) {
+    if (sync_bar(app)) return invalidate_all(app); // it came or went: what it covered is redrawn too
     RECT rc{};
     GetClientRect(app.hwnd, &rc);
-    rc.bottom = app.renderer.top_inset();
-    InvalidateRect(app.hwnd, &rc, FALSE);
+    rc.bottom = app.renderer.bar_px();
+    if (rc.bottom > 0) InvalidateRect(app.hwnd, &rc, FALSE);
 }
 
 void invalidate_scrollbar(App& app) {
@@ -121,6 +131,11 @@ static SIZE window_size_for(HWND hwnd, int w, int h) {
     return SIZE{rc.right - rc.left, rc.bottom};
 }
 
+// The strip the title bar takes from the grid: none in full screen.
+static int bar_inset(const App& app) {
+    return app.fullscreen ? 0 : app.renderer.bar_height();
+}
+
 // The grid that fits the client area beside the title bar and the scrollbar.
 void grid_size(App& app, int& cols, int& rows) {
     RECT rc{};
@@ -138,13 +153,13 @@ void grid_size(App& app, int& cols, int& rows) {
         }
     }
     cols = std::max(2, (static_cast<int>(rc.right) - app.renderer.scrollbar_width()) / app.renderer.cell_width());
-    rows = std::max(1, (static_cast<int>(rc.bottom) - app.renderer.bar_height()) / app.renderer.cell_height());
+    rows = std::max(1, (static_cast<int>(rc.bottom) - bar_inset(app)) / app.renderer.cell_height());
 }
 
 // Outer size of the window that holds a grid of cols x rows.
 SIZE window_size_for_grid(App& app, int cols, int rows) {
     return window_size_for(app.hwnd, cols * app.renderer.cell_width() + app.renderer.scrollbar_width(),
-                           rows * app.renderer.cell_height() + app.renderer.bar_height());
+                           rows * app.renderer.cell_height() + bar_inset(app));
 }
 
 // Fits the grid to the client area and tells every tab's libvterm and ConPTY.
@@ -153,8 +168,8 @@ void layout(App& app) {
     RECT rc{};
     GetClientRect(app.hwnd, &rc);
     if (rc.right <= 0 || rc.bottom <= 0 || app.tabs.empty()) return;
-    const int inset = app.renderer.bar_height();
-    app.renderer.set_top_inset(inset);
+    app.renderer.set_top_inset(bar_inset(app));
+    sync_bar(app);
     app.renderer.resize(static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom));
 
     int cols, rows;
@@ -187,11 +202,43 @@ void zoom(App& app, int steps) {
     const int rows = cur(app).term.rows();
     if (!app.renderer.set_font_pt(pt)) return;
 
-    if (!IsZoomed(app.hwnd)) {
+    if (!IsZoomed(app.hwnd) && !app.fullscreen) {
         const SIZE size = window_size_for_grid(app, cols, rows);
         SetWindowPos(app.hwnd, nullptr, 0, 0, size.cx, size.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     layout(app);
+}
+
+// Alt+Shift+Enter: the window takes the whole screen it is on - no frame, no
+// bar, over the taskbar - and goes back to where it was. The tab shortcuts
+// work as ever; a name or a search text is typed in a box of its own.
+void toggle_fullscreen(App& app) {
+    const HWND     hwnd = app.hwnd;
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    const UINT     flags = SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+    if (!app.fullscreen) {
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        app.windowed.length = sizeof(app.windowed);
+        if (!GetWindowPlacement(hwnd, &app.windowed) ||
+            !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
+            return;
+        app.windowed_style = static_cast<DWORD>(style);
+        app.fullscreen = true;
+        set_bar_state(app, BarHit{}, BarHit{});
+        app.drag_tab = -1;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW));
+        const RECT& rc = monitor.rcMonitor;
+        SetWindowPos(hwnd, nullptr, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, flags);
+    } else {
+        app.fullscreen = false;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style | (app.windowed_style & WS_OVERLAPPEDWINDOW));
+        // "Normal" would also make it the active window, which is not this key's to decide.
+        if (app.windowed.showCmd == SW_SHOWNORMAL) app.windowed.showCmd = SW_SHOWNOACTIVATE;
+        SetWindowPlacement(hwnd, &app.windowed);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, flags | SWP_NOMOVE | SWP_NOSIZE);
+    }
+    layout(app); // the size may be the same (a maximized window on a screen without a taskbar): the bar is not
 }
 
 // FARTERM_DUMP=<file>: everything the programs send, byte for byte, appended to
@@ -242,7 +289,7 @@ static void on_paint(App& app) {
     const int cols = s.term.cols();
     const int rows = s.term.rows();
     // A menu or a message over the grid is only drawn by a full frame.
-    bool      everything = kind == ERROR || kind == NULLREGION || app.popup.kind != PopupKind::None;
+    bool      everything = kind == ERROR || kind == NULLREGION || app.popup.kind != PopupKind::None || app.renderer.bar_over();
     bool      bar = false;
     if (!everything) {
         // The margins around the grid are only drawn by a full frame; the title
@@ -250,7 +297,7 @@ static void on_paint(App& app) {
         RECT client{};
         GetClientRect(app.hwnd, &client);
         const RECT grid = app.renderer.rows_rect(0, rows, cols, rows);
-        const RECT strip{0, 0, client.right, app.renderer.top_inset()};
+        const RECT strip{0, 0, client.right, app.renderer.bar_px()};
         const RECT above{0, strip.bottom, client.right, grid.top};
         const RECT below{0, grid.bottom, client.right, client.bottom};
         everything = (above.bottom > above.top && RectInRegion(region, &above)) ||
@@ -304,7 +351,7 @@ static void on_paint(App& app) {
     frame.bar.first = app.tab_first;
     frame.bar.hot = app.hot;
     frame.bar.pressed = app.down.part != BarPart::None && app.down == app.hot;
-    frame.bar.maximized = IsZoomed(app.hwnd) != FALSE;
+    frame.bar.maximized = app.fullscreen || IsZoomed(app.hwnd) != FALSE;
     if (app.entry == Entry::Rename) {
         for (int i = 0; i < static_cast<int>(app.tabs.size()); ++i)
             if (app.tabs[static_cast<size_t>(i)]->id == app.rename_id) frame.bar.edit_tab = i;
@@ -363,6 +410,8 @@ static int frame_thickness(HWND hwnd) {
 // The client area starts at the window's top edge: no caption, no top border.
 static LRESULT on_nccalcsize(HWND hwnd, WPARAM wp, LPARAM lp) {
     if (!wp) return DefWindowProcW(hwnd, WM_NCCALCSIZE, wp, lp);
+    const auto* app = reinterpret_cast<const App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (app && app->fullscreen) return 0; // all of the window is client area, whatever state it was in before
     auto*         params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
     const LONG    top = params->rgrc[0].top;
     const LRESULT result = DefWindowProcW(hwnd, WM_NCCALCSIZE, wp, lp); // left, right and bottom borders
@@ -378,6 +427,7 @@ static LRESULT on_nccalcsize(HWND hwnd, WPARAM wp, LPARAM lp) {
 // reported as the real ones (so Windows 11 offers its snap layouts on the
 // maximize button), the bare bar as the caption (drag, double-click, system menu).
 static LRESULT on_nchittest(App& app, WPARAM wp, LPARAM lp) {
+    if (app.fullscreen) return HTCLIENT; // nothing to size or move it by
     const LRESULT hit = DefWindowProcW(app.hwnd, WM_NCHITTEST, wp, lp);
     POINT         pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
     ScreenToClient(app.hwnd, &pt);
@@ -386,7 +436,7 @@ static LRESULT on_nchittest(App& app, WPARAM wp, LPARAM lp) {
     if (hit == HTLEFT && top_edge) return HTTOPLEFT;
     if (hit == HTRIGHT && top_edge) return HTTOPRIGHT;
     if (hit != HTCLIENT) return hit; // the side and bottom borders
-    if (pt.y >= app.renderer.top_inset()) return HTCLIENT;
+    if (pt.y >= app.renderer.bar_px()) return HTCLIENT;
     if (top_edge) return HTTOP;
     switch (bar_hit(app, pt.x, pt.y).part) {
     case BarPart::Min: return HTMINBUTTON;
@@ -422,7 +472,10 @@ void press_bar_part(App& app, BarHit part) {
         break;
     case BarPart::Max:
         set_bar_state(app, BarHit{}, BarHit{});
-        ShowWindow(app.hwnd, IsZoomed(app.hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+        if (app.fullscreen)
+            toggle_fullscreen(app); // "restore" there means out of full screen
+        else
+            ShowWindow(app.hwnd, IsZoomed(app.hwnd) ? SW_RESTORE : SW_MAXIMIZE);
         break;
     case BarPart::Close:
         set_bar_state(app, BarHit{}, BarHit{});
@@ -669,7 +722,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_MBUTTONDOWN:
     case WM_MBUTTONDBLCLK:
-        if (GET_Y_LPARAM(lp) < app->renderer.top_inset()) { // middle-click on a tab closes it
+        if (app->renderer.in_bar(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) { // middle-click on a tab closes it
             const BarHit hit = bar_hit(*app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             if (hit.tab >= 0) close_tab(*app, hit.tab);
             return 0;
@@ -681,7 +734,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_RBUTTONDOWN:
     case WM_RBUTTONDBLCLK:
-        if (GET_Y_LPARAM(lp) < app->renderer.top_inset()) return 0;
+        if (app->renderer.in_bar(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) return 0;
         if (mouse_selects(*app, wp)) { // copy what is selected, else paste
             app->swallow_rbutton_up = true;
             if (app->sel.active)
@@ -697,7 +750,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             app->swallow_rbutton_up = false;
             return 0;
         }
-        if (GET_Y_LPARAM(lp) < app->renderer.top_inset()) {
+        if (app->renderer.in_bar(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) {
             if (bar_hit(*app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)).part == BarPart::New) show_profile_menu(*app);
             return 0;
         }

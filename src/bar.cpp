@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 #include <string>
 
 using Microsoft::WRL::ComPtr;
@@ -54,13 +55,26 @@ Renderer::BarLayout Renderer::bar_layout(int count, int first, bool find) const 
 
 // The square around the close cross of the tab in the given slot.
 void Renderer::close_box(const BarLayout& l, int slot, int& x, int& y, int& size) const {
-    size = top_inset_ - 2 * std::max(3, top_inset_ / 5);
+    size = bar_px() - 2 * std::max(3, bar_px() / 5);
     x = (slot + 1) * l.tab_w - size - std::max(3, cell_w_ / 2);
-    y = (top_inset_ - size) / 2;
+    y = (bar_px() - size) / 2;
+}
+
+RECT Renderer::over_box() const {
+    const int w = std::clamp(static_cast<int>(width_) / 4, 12 * cell_w_, 36 * cell_w_);
+    const int right = static_cast<int>(width_) - scrollbar_width() - cell_w_;
+    return RECT{std::max(0, right - w), 0, right, bar_height()};
+}
+
+bool Renderer::in_bar(int x, int y) const {
+    if (!bar_over_) return y < top_inset_;
+    const RECT box = over_box();
+    return x >= box.left && x < box.right && y >= box.top && y < box.bottom;
 }
 
 BarHit Renderer::bar_at(int x, int y, int count, int first, bool find) const {
-    if (y < 0 || y >= top_inset_ || x < 0 || x >= static_cast<int>(width_)) return {};
+    if (bar_over_) return in_bar(x, y) ? BarHit{BarPart::Find} : BarHit{};
+    if (y < 0 || y >= bar_px() || x < 0 || x >= static_cast<int>(width_)) return {};
     const int from_right = static_cast<int>(width_) - x;
     const int bw = button_width();
     if (from_right <= bw) return {BarPart::Close};
@@ -106,7 +120,7 @@ void Renderer::draw_bar(const BarState& bar, bool focused) {
     const int       count = static_cast<int>(bar.tabs->size());
     const BarLayout l = bar_layout(count, bar.first, bar.find);
     const float     bar_w = static_cast<float>(width_);
-    const float     bar_h = static_cast<float>(top_inset_);
+    const float     bar_h = static_cast<float>(bar_px());
     const float     pad = static_cast<float>(cell_w_);
     const float     tab_w = static_cast<float>(l.tab_w);
     const float     side = static_cast<float>(l.side);
@@ -135,6 +149,33 @@ void Renderer::draw_bar(const BarState& bar, bool focused) {
                           brush_.Get(), stroke);
         target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
     };
+
+    // A box text is typed in: an outline (red when a search found nothing), a word saying what it is, the text.
+    const auto entry_box = [&](float x, float w, const wchar_t* word, const std::wstring& text, bool failed) {
+        const float inset = std::floor(bar_h / 8.0f);
+        fill(x, inset, w, bar_h - 2.0f * inset, failed ? 0xB03A3A : 0x606060);
+        fill(x + 1.0f, inset + 1.0f, w - 2.0f, bar_h - 2.0f * inset - 2.0f, 0x101010);
+        const float label_w = 5.0f * static_cast<float>(bar_cell_w_);
+        brush_->SetColor(color(0x808080));
+        target_->DrawTextW(word, static_cast<UINT32>(wcslen(word)), bar_format_.Get(),
+                           D2D1::RectF(x + pad / 2.0f, 0.0f, x + pad / 2.0f + label_w, bar_h), brush_.Get(),
+                           D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        draw_entry(text, x + pad / 2.0f + label_w, 0.0f, w - pad - label_w, bar_h, failed ? 0xFF9090 : 0xFFFFFF);
+    };
+
+    if (bar_over_) { // full screen: no bar, only that box, on a patch of the bar's colour
+        const RECT  box = over_box();
+        const float x = static_cast<float>(box.left);
+        const float w = static_cast<float>(box.right - box.left);
+        target_->PushAxisAlignedClip(D2D1::RectF(x, 0.0f, x + w, bar_h), D2D1_ANTIALIAS_MODE_ALIASED);
+        fill(x, 0.0f, w, bar_h, 0x202020);
+        if (bar.find && bar.find_text)
+            entry_box(x, w, L"Find", *bar.find_text, bar.find_failed);
+        else if (bar.edit_text)
+            entry_box(x, w, L"Name", *bar.edit_text, false);
+        target_->PopAxisAlignedClip();
+        return;
+    }
 
     target_->PushAxisAlignedClip(D2D1::RectF(0.0f, 0.0f, bar_w, bar_h), D2D1_ANTIALIAS_MODE_ALIASED);
     fill(0.0f, 0.0f, bar_w, bar_h, 0x202020);
@@ -220,20 +261,9 @@ void Renderer::draw_bar(const BarState& bar, bool focused) {
         fill(cx, cy - arm, stroke, 2.0f * arm + stroke, rgb);
     }
 
-    // The search box: an outline (red when nothing was found), "Find" and the text.
-    if (bar.find && bar.find_text) {
-        const float x = static_cast<float>(l.find_x);
-        const float w = static_cast<float>(l.find_w);
-        const float inset = std::floor(bar_h / 8.0f);
-        fill(x, inset, w, bar_h - 2.0f * inset, bar.find_failed ? 0xB03A3A : 0x606060);
-        fill(x + 1.0f, inset + 1.0f, w - 2.0f, bar_h - 2.0f * inset - 2.0f, 0x101010);
-        const float label_w = 5.0f * static_cast<float>(bar_cell_w_);
-        brush_->SetColor(color(0x808080));
-        target_->DrawTextW(L"Find", 4, bar_format_.Get(), D2D1::RectF(x + pad / 2.0f, 0.0f, x + pad / 2.0f + label_w, bar_h),
-                           brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        draw_entry(*bar.find_text, x + pad / 2.0f + label_w, 0.0f, w - pad - label_w, bar_h,
-                   bar.find_failed ? 0xFF9090 : 0xFFFFFF);
-    }
+    // The search box.
+    if (bar.find && bar.find_text)
+        entry_box(static_cast<float>(l.find_x), static_cast<float>(l.find_w), L"Find", *bar.find_text, bar.find_failed);
 
     // Window buttons: minimize, maximize / restore, close. The glyphs are drawn
     // as pixel-aligned strokes.

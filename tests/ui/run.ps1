@@ -115,6 +115,17 @@ function Get-OrangeCount([string]$Path) {
     $bmp.Dispose(); $n
 }
 
+# How many different colours a top corner of a photograph has: the window
+# buttons are at the right when the bar is there, the first tab at the left.
+function Get-CornerColours([string]$Path, [switch]$Left) {
+    Add-Type -AssemblyName System.Drawing
+    $bmp = New-Object Drawing.Bitmap $Path
+    $seen = @{}
+    $from = if ($Left) { 4 } else { $bmp.Width - 120 }
+    for ($y = 2; $y -lt 16; $y++) { for ($x = $from; $x -lt $from + 96; $x++) { $seen[$bmp.GetPixel($x, $y).ToArgb()] = 1 } }
+    $bmp.Dispose(); $seen.Count
+}
+
 # --- the tests: each returns nothing if it passed, a text saying what is wrong, or "SKIP: why" ---------------------
 
 $select = '{CLIPSET:1}{DRAG:4:34:1075:585}{CTRLSHIFT:67}{CLIPOUT:'   # select the window's text and copy it
@@ -160,6 +171,32 @@ $tests['full-screen program hides history'] = {
     if ($in -match 'abcdefgh') { return 'history shows through the full-screen program' }
     $after = (Get-Clip $r 2) -join "`n"
     if ($after -notmatch 'abcdefgh') { return 'history cannot be scrolled after the program has left' }
+}
+
+# Alt+Shift+Enter: the whole screen without frame and bar, and back to the window as it was.
+$tests['full screen and back'] = {
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
+    $t = '{CLIENT:1089:595}{SLEEP:500}{STATE:1}{SHOT:1}{ALTSHIFT:13}{SLEEP:900}{STATE:2}{SHOT:2}' +
+         'echo typed{CTRLSHIFT:70}{SLEEP:500}{SHOT:3}{ESC}{SLEEP:400}{SHOT:4}{ALTSHIFT:13}{SLEEP:900}{STATE:3}{SHOT:5}'
+    $r = Invoke-Drive 'fullscreen' $ini $t
+    $script:last = $r
+    $state = @{}
+    foreach ($line in $r) { if ($line -match '^state(\d): (.*)$') { $state[[int]$Matches[1]] = $Matches[2] } }
+    if ($state.Count -ne 3) { return "the window's state was not reported three times: $($r -join '; ')" }
+    if ($state[2] -notmatch 'window=(\d+)x(\d+) client=(\d+)x(\d+) client-origin-in-window=0,0') { return "in full screen the window has a frame: $($state[2])" }
+    if ($Matches[1] -ne $Matches[3] -or $Matches[2] -ne $Matches[4]) { return "in full screen the window has a frame: $($state[2])" }
+    Add-Type -AssemblyName System.Windows.Forms
+    $screens = [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.Bounds.Width)x$($_.Bounds.Height)" }
+    if ($screens -notcontains "$($Matches[1])x$($Matches[2])") { return "full screen is $($Matches[1])x$($Matches[2]), the screens are $($screens -join ', ')" }
+    if ($state[3] -ne $state[1]) { return "the window did not come back as it was: [$($state[1])] then [$($state[3])]" }
+    $c = 1..5 | ForEach-Object { Get-CornerColours "$WorkDir\fullscreen_s$_.png" }
+    if ($c[0] -lt 3) { return "no window buttons seen in the window ($($c[0]) colours, see $WorkDir\fullscreen_s1.png)" }
+    if ($c[1] -gt 1) { return "the bar is still there in full screen ($($c[1]) colours in the corner, see $WorkDir\fullscreen_s2.png)" }
+    if ($c[2] -lt 2) { return "searching in full screen shows no search box ($($c[2]) colours, see $WorkDir\fullscreen_s3.png)" }
+    $tabs = Get-CornerColours "$WorkDir\fullscreen_s3.png" -Left
+    if ($tabs -gt 1) { return "searching in full screen shows more than the search box ($tabs colours where the tabs are, see $WorkDir\fullscreen_s3.png)" }
+    if ($c[3] -gt 1) { return "the search box stayed after the search ended ($($c[3]) colours, see $WorkDir\fullscreen_s4.png)" }
+    if ($c[4] -lt 3) { return "no window buttons after full screen ($($c[4]) colours, see $WorkDir\fullscreen_s5.png)" }
 }
 
 $tests['wheel is arrow keys for a full-screen program'] = {

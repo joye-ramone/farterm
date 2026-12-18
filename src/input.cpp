@@ -233,7 +233,14 @@ void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp) {
         return;
     }
 
-    // The terminal's own shortcuts, all on Ctrl+Shift.
+    // Alt+Shift+Enter: full screen and back. (Alt+Enter is Far's.)
+    if (down && alt && shift && !ctrl && vk == VK_RETURN) {
+        app.swallow_up_vk = vk;
+        if (!held) toggle_fullscreen(app);
+        return;
+    }
+
+    // The terminal's other shortcuts, all on Ctrl+Shift.
     if (down && ctrl && shift && !alt &&
         (vk == 'T' || vk == 'W' || vk == 'C' || vk == 'V' || vk == 'F' || vk == 'R' || vk == VK_NEXT ||
          vk == VK_PRIOR)) {
@@ -367,7 +374,8 @@ static void scroll_view_to(App& app, int offset) {
 void on_lbutton_down(App& app, WPARAM wp, LPARAM lp, bool double_click) {
     const int x = GET_X_LPARAM(lp);
     const int y = GET_Y_LPARAM(lp);
-    if (y < app.renderer.top_inset()) {
+    if (app.renderer.in_bar(x, y)) {
+        if (app.renderer.bar_over()) return; // the box being typed in, alone on a full screen
         const BarHit hit = bar_hit(app, x, y);
         // A click anywhere but on the name being typed ends the typing; the name is kept.
         if (app.entry == Entry::Rename) {
@@ -473,7 +481,7 @@ void on_mouse_move(App& app, LPARAM lp) {
     }
 
     // What lights up under the pointer: the bar's small buttons and the scrollbar.
-    BarHit hot = y < app.renderer.top_inset() ? bar_hit(app, x, y) : BarHit{};
+    BarHit hot = app.renderer.in_bar(x, y) ? bar_hit(app, x, y) : BarHit{};
     if (hot.part == BarPart::Tab || hot.part == BarPart::Find) hot = BarHit{};
     set_bar_state(app, hot, app.down);
     const bool on_scrollbar = app.renderer.in_scrollbar(x, y);
@@ -517,7 +525,7 @@ void on_lbutton_up(App& app, LPARAM lp) {
     }
     if (app.down.part != BarPart::None) { // a small button of the bar: it acts if the pointer is still on it
         const BarHit down = app.down;
-        const BarHit hit = GET_Y_LPARAM(lp) < app.renderer.top_inset()
+        const BarHit hit = app.renderer.in_bar(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))
                                ? bar_hit(app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp))
                                : BarHit{};
         ReleaseCapture();
@@ -547,7 +555,7 @@ void on_mouse_wheel(App& app, WPARAM wp, LPARAM lp) {
 
     POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; // wheel coordinates are screen-relative
     ScreenToClient(app.hwnd, &pt);
-    if (pt.y < app.renderer.top_inset()) { // over the bar: through the tabs that do not fit
+    if (app.renderer.in_bar(pt.x, pt.y)) { // over the bar: through the tabs that do not fit
         app.tab_first = app.renderer
                             .bar_layout(static_cast<int>(app.tabs.size()), std::max(0, app.tab_first - notches),
                                         app.entry == Entry::Find)
