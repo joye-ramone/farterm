@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 // A .dds file decoded for showing: one level of its first image (the first
@@ -12,6 +13,8 @@ struct DdsPicture {
     int                  full_width = 0;  // of the file's top level
     int                  full_height = 0;
     std::vector<uint8_t> bgra;            // premultiplied BGRA32, width * height * 4
+    std::wstring         format;          // how the file holds it: "DDS BC7 sRGB"...
+    std::wstring         details;         // ..."32-bit with alpha, 12 mips, cube map"; may be empty
 };
 
 struct DdsLimits {

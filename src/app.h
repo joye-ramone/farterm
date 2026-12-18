@@ -53,6 +53,17 @@ struct CellSig {
     bool operator==(const CellSig&) const = default;
 };
 
+// A picture that may be asked for next (OSC 9999;ahead), decoded while the one
+// on the screen is looked at; or the one that was on the screen before it.
+struct AheadPicture {
+    std::wstring                  path;
+    bool                          wanted = false; // named since the last `img`: the others go before anything new is decoded
+    bool                          failed = false;
+    uint64_t                      decode_id = 0;  // of its decode, while that runs...
+    SIZE                          box{};          // ...and the box that is for
+    std::unique_ptr<DecodedImage> image;
+};
+
 // The one image overlay (see ImageCommand in terminal.h).
 //
 // The image is anchored to screen cells, not to text, so something has to
@@ -102,6 +113,11 @@ struct Overlay {
     PictureView view;           // how close it is looked at, and where (zoom.h)
     int         back = kBackCells; // what shows where it is transparent: said after each picture, or it is the cells
     bool        detail = false; // decoded for looking closer: as many of its own pixels as are allowed
+    int         info_col = -1;  // where the line about the picture starts (OSC 9999;info); -1: there is none
+    int         info_row = -1;
+    std::wstring info;          // scratch for painting
+
+    std::vector<AheadPicture> ahead;
 };
 
 // One tab: a child process on its own pseudoconsole, and everything that belongs to it.
@@ -122,6 +138,7 @@ struct Session {
     bool      decode_again = false; // ...and at most one more queued behind it
     uint64_t  decode_id = 0;        // id of the decode in flight
     uint64_t  decode_for = 0;       // overlay request that decode was started for
+    uint64_t  ahead_id = 0;         // id of the decode of a picture ahead, one at a time too; 0 = none
     ULONGLONG last_output_at = 0;
 
     HWND              console = nullptr; // the window GetConsoleWindow() gives the tab's programs, taken into farterm's

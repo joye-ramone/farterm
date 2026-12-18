@@ -1083,10 +1083,39 @@ void Terminal::parse_dir_osc() {
     }
 }
 
+// The rest of a word from `pos` on: a path in UTF-8, which may itself contain ';'.
+static bool read_path(const std::string& s, size_t pos, std::wstring& path) {
+    if (pos >= s.size()) return false;
+    const int in_len = static_cast<int>(s.size() - pos);
+    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data() + pos, in_len, nullptr, 0);
+    if (n <= 0) return false;
+    path.resize(static_cast<size_t>(n));
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data() + pos, in_len, path.data(), n);
+    return true;
+}
+
 void Terminal::parse_image_osc() {
     const std::string& s = osc_buf_;
     if (s == "clr") {
         image_cmds_.assign(1, ImageCommand{});
+        return;
+    }
+    if (s == "info" || s.compare(0, 5, "info;") == 0) { // "info;col;row": where a line about the picture goes; "info": nowhere
+        ImageCommand cmd;
+        cmd.clear = false;
+        cmd.view = ViewOp::Info;
+        size_t pos = 5;
+        if (s.size() > 4 && (!read_signed(s, pos, cmd.info_col, ';') || !read_signed(s, pos, cmd.info_row, '\0') ||
+                             pos != s.size() || cmd.info_col < 0 || cmd.info_row < 0))
+            return;
+        if (image_cmds_.size() < kMaxViewWords) image_cmds_.push_back(std::move(cmd));
+        return;
+    }
+    if (s.compare(0, 6, "ahead;") == 0) { // the rest is a path: a picture that may be asked for next
+        ImageCommand cmd;
+        cmd.clear = false;
+        cmd.view = ViewOp::Ahead;
+        if (read_path(s, 6, cmd.path) && image_cmds_.size() < kMaxViewWords) image_cmds_.push_back(std::move(cmd));
         return;
     }
     if (s == "leave" || s == "leave;next") {
@@ -1184,13 +1213,7 @@ void Terminal::parse_image_osc() {
         return;
     if (cmd.cols < 1 || cmd.rows < 1 || cmd.cols > kMaxImageCells || cmd.rows > kMaxImageCells) return;
 
-    // The rest is the path, which may itself contain ';'.
-    const int in_len = static_cast<int>(s.size() - pos);
-    if (in_len <= 0) return;
-    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data() + pos, in_len, nullptr, 0);
-    if (n <= 0) return;
-    cmd.path.resize(static_cast<size_t>(n));
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data() + pos, in_len, cmd.path.data(), n);
+    if (!read_path(s, pos, cmd.path)) return;
 
     image_cmds_.assign(1, std::move(cmd));
 }

@@ -268,8 +268,10 @@ Not read: ASTC, ETC and PVRTC data in a DDS wrapper, and the Xbox variants.
 
 With the plugin, `F3` on a picture in a file panel shows it over the whole
 window instead of opening Far's viewer on it. The top row has the number of the
-picture among the folder's and the file's name (and Far's clock); the rest is
-the picture, the whole of it, never enlarged.
+picture among the folder's and the file's name (and Far's clock). The second
+has the file's size and what the picture is: the format, width × height, bits a
+pixel, and the number of pages, frames or mip levels if there are several. The
+rest is the picture, the whole of it, never enlarged.
 
 | Key | What it does |
 | --- | --- |
@@ -280,13 +282,24 @@ the picture, the whole of it, never enlarged.
 | `*` or `0` | the whole picture again |
 | arrows, dragging | move over a picture that is larger than the window |
 | `B` | what shows where the picture is transparent: black, white, grey and white squares |
+| `Ins` / `Del` | mark the file / take the mark off; no file is deleted |
 | `Esc`, `F3`, `Enter`, `F10` | back to the panels, the cursor on the picture last shown |
 
 Any other file, and `F3` with `Shift`, `Ctrl` or `Alt`, is Far's as before. So
 are files on a network path. The pictures are the kinds Windows itself can open
 (PNG, JPEG, BMP, GIF, TIFF, ICO, and WebP, HEIF, AVIF with their codecs
 installed) and DDS textures; of an animation or a file of several pages, the
-first picture is shown.
+first picture is shown. A photo that was taken with the camera on its side is
+turned upright, as its file says (the EXIF orientation).
+
+A marked file has Far's `√` before its name, and the row is yellow. The panel
+gets the marks when the view is closed, and there they are as any others: copy,
+move or delete the files with Far's own keys.
+
+In a folder, the pictures before and after the one shown are decoded while it is
+looked at, so the next one is there at once. They are kept at the size of the
+window, two at most besides the one shown, and go when the view is closed. If a
+file is written anew in the meantime, the new picture is shown.
 
 `B` is for pictures with transparent parts, textures above all. The white or
 the squares are behind the picture only, so its edges show as well, and the
@@ -306,6 +319,12 @@ With `PgDn` or `PgUp` held down nothing is taken out: the name and the number at
 the top go over the files as fast as the key repeats, and the picture is shown
 once the key has rested for 200 ms. A single press shows its picture at once.
 The time is `view_pause` under `[far]` in `farterm.ini`, in milliseconds.
+
+The files taken out are kept until the view is closed, so going back to a
+picture does not take it out again: up to 500 MB of them, the oldest go first,
+in a folder `farterm-kept-...` in `%TEMP%`. One that a killed Far left there is
+removed the next time.
+
 With `Shift`, `Ctrl` or `Alt` held, `F3` is Far's alone here too.
 
 The view is a dialog of Far's that fills the screen and is black; the picture
@@ -318,14 +337,23 @@ OSC 9999 ; zoom ; in ; col ; row ST   ...with that cell staying in place
 OSC 9999 ; zoom ; fit ST           the whole picture;  "real": pixel for pixel
 OSC 9999 ; pan ; dx ; dy ST        over the picture, in cells to the right and down
 OSC 9999 ; back ; N ST             behind it: 0 the cells, 1 white, 2 grey and white squares
+OSC 9999 ; info ; col ; row ST     farterm writes a line about it from that cell on;  "info": no more
+OSC 9999 ; ahead ; path ST         a picture that may be asked for next
 OSC 9999 ; leave ST                it goes once the screen is at rest; until then the window stays as it is
 OSC 9999 ; leave ; next ST         the same, until the next picture, which is on its way
 ```
 
-`back` is about the picture named last and ends with it. After `leave` nothing
-is painted until output has been quiet for 60 ms, and for half a second at
-most; a new `img` in that time takes the old picture's place. `leave;next` waits
-for that `img`, whatever the output does, for a second at most.
+`back` and `info` are about the picture named last and end with it. The line of
+`info` has the format, the dimensions and more about the file; it is written
+once the picture is there, and only on blank cells. `ahead` follows an
+`img` too, for two pictures at most: they are decoded for the same cells once
+that one is on the screen, and dropped unless the next `img` names them or is
+followed by them again.
+
+After `leave` nothing is painted until output has been quiet for 60 ms, and for
+half a second at most; a new `img` in that time takes the old picture's place.
+`leave;next` waits for that `img`, whatever the output does, for a second at
+most.
 
 Looked at closer, the picture is decoded again with its own pixels (up to 24
 million of them; a larger one is scaled down to that), and with no more than
@@ -472,7 +500,7 @@ make farterm call on a server of the sender's choosing.
 | `src/tabs.cpp` | Opening, closing, switching and moving tabs; the taskbar icon and progress. |
 | `src/input.cpp` | Keyboard (Win32 Input Mode, farterm's shortcuts), mouse, selection and clipboard. |
 | `src/entry.cpp` | Typing into the bar: a tab's name, the search text. |
-| `src/overlay.cpp` | The picture over the cells: when it shows and where it is cut away. `src/zoom.h`: where it lies when looked at closer. |
+| `src/overlay.cpp` | The picture over the cells: when it shows and where it is cut away. `src/zoom.h`: where it lies when looked at closer. `src/upright.h`: a photo turned the right way up. |
 | `src/conwin.cpp` | The window programs get from `GetConsoleWindow()`, made a part of farterm's window. |
 | `src/conpty.*` | One child process on a pseudoconsole. A reader thread queues output for the UI thread; a writer thread sends input, so the UI thread never waits on a pipe. |
 | `src/terminal.*` | Screen state (libvterm), farterm's own compact history, re-wrap on resize, search, the `OSC` extensions. |

@@ -23,6 +23,10 @@
 //
 //     OSC 9999 ; back ; N ST      what shows where the picture is transparent (the B key):
 //                                 0 the black of the dialog, 1 white, 2 grey and white squares
+//     OSC 9999 ; info ; col ; row ST  where the terminal writes a line about the picture (its format,
+//                                 dimensions and so on); without the numbers: nowhere
+//     OSC 9999 ; ahead ; path ST  a picture that may be asked for next: the terminal decodes it
+//                                 meanwhile; said after each picture, of the ones before and after it
 //
 // A picture inside an archive (any panel whose files are not files on a
 // drive) is shown the same way, with Far's help: F3 is left to Far, which has
@@ -57,6 +61,7 @@
 #include <initguid.h>
 
 #include <cwchar>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -95,6 +100,7 @@ intptr_t     g_borrowed_next = -1; // Closing, Closed: the panel item to go on t
 size_t       g_borrowed_cursor = 0; // Closing, Closed: the panel item to leave the cursor on, if none
 bool         g_stepping = false;   // between one such picture and the next: no view is open
 ULONGLONG    g_stepping_since = 0;
+size_t       g_step_item = 0;      // ...the panel item of the next one
 int          g_ahead = 0;          // ...and how many pictures further the keys pressed meanwhile would go
 bool         g_stop = false;       // ...or that one of them was to close the view
 
@@ -350,6 +356,170 @@ bool borrowed_picture_under_cursor(std::wstring& name) {
            panel_picture_name(info.CurrentItem, name);
 }
 
+// --- What is remembered from F3 until the panels are back ---
+//
+// Closing the view of a picture in an archive and opening the next one is all
+// one visit, though no view is open in between. All of it goes by the place of
+// the file in the panel, which does not change as long as the user is in there.
+
+std::map<size_t, bool> g_marks; // files marked (Ins) or unmarked (Del) in the view; the panel is told at the end
+
+// Copies of the files Far took out of an archive for this visit, so that going
+// back to one shows it at once. Far removes its own copy when its viewer closes.
+struct Kept {
+    size_t       item = 0;
+    std::wstring path;
+    uint64_t     size = 0;
+};
+std::vector<Kept>  g_kept; // in the order they were taken out
+std::wstring       g_kept_dir;
+constexpr uint64_t kKeptMax = 500ull * 1024 * 1024;
+
+const std::wstring* kept_copy(size_t item) {
+    for (const Kept& kept : g_kept)
+        if (kept.item == item) return &kept.path;
+    return nullptr;
+}
+
+void remove_file(const std::wstring& path) {
+    if (DeleteFileW(path.c_str()) || GetLastError() != ERROR_ACCESS_DENIED) return;
+    SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL); // read-only in the archive
+    DeleteFileW(path.c_str());
+}
+
+// A folder of that name is this plugin's; removes it with the files in it.
+void remove_kept_dir(const std::wstring& dir) {
+    WIN32_FIND_DATAW found{};
+    const HANDLE     find = FindFirstFileW((dir + L"\\*").c_str(), &found);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) remove_file(dir + L"\\" + found.cFileName);
+        } while (FindNextFileW(find, &found));
+        FindClose(find);
+    }
+    RemoveDirectoryW(dir.c_str());
+}
+
+// The folder for the copies: %TEMP%\farterm-kept-<process id>. One that a Far
+// left behind when it was ended in the middle of a visit is removed.
+bool make_kept_dir() {
+    if (!g_kept_dir.empty()) return true;
+    wchar_t     temp[MAX_PATH + 2];
+    const DWORD length = GetTempPathW(static_cast<DWORD>(sizeof(temp) / sizeof(*temp)), temp);
+    if (length == 0 || length >= sizeof(temp) / sizeof(*temp)) return false;
+    const std::wstring     prefix = std::wstring(temp) + L"farterm-kept-";
+    std::vector<std::wstring> old;
+    WIN32_FIND_DATAW       found{};
+    const HANDLE           find = FindFirstFileW((prefix + L"*").c_str(), &found);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            const DWORD id = static_cast<DWORD>(wcstoul(found.cFileName + 13, nullptr, 10));
+            if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || id == 0)
+                continue;
+            if (id != GetCurrentProcessId()) {
+                const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, id);
+                const bool   alive = process ? WaitForSingleObject(process, 0) == WAIT_TIMEOUT : GetLastError() == ERROR_ACCESS_DENIED;
+                if (process) CloseHandle(process);
+                if (alive) continue;
+            }
+            old.push_back(std::wstring(temp) + found.cFileName);
+        } while (FindNextFileW(find, &found));
+        FindClose(find);
+    }
+    for (const std::wstring& dir : old) remove_kept_dir(dir);
+
+    const std::wstring dir = prefix + std::to_wstring(GetCurrentProcessId());
+    if (dir.size() < 4 || dir[1] != L':' || !is_safe_for_osc(dir) || !CreateDirectoryW(dir.c_str(), nullptr)) return false;
+    g_kept_dir = dir;
+    return true;
+}
+
+// Keeps the file Far has taken out for `item`. Returns its new path, or the old
+// one if it cannot be kept.
+std::wstring keep_copy(size_t item, const std::wstring& path) {
+    if (const std::wstring* kept = kept_copy(item)) return *kept;
+    WIN32_FILE_ATTRIBUTE_DATA file{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &file)) return path;
+    const uint64_t size = static_cast<uint64_t>(file.nFileSizeHigh) << 32 | file.nFileSizeLow;
+    if (size > kKeptMax || !make_kept_dir()) return path;
+
+    uint64_t total = size;
+    for (const Kept& kept : g_kept) total += kept.size;
+    while (total > kKeptMax && !g_kept.empty()) { // the oldest go first
+        total -= g_kept.front().size;
+        remove_file(g_kept.front().path);
+        g_kept.erase(g_kept.begin());
+    }
+    // A second name for the same file costs nothing and stays when Far removes its own.
+    const std::wstring copy = g_kept_dir + L"\\" + std::to_wstring(item) + path.substr(path.find_last_of(L'.'));
+    if (!CreateHardLinkW(copy.c_str(), path.c_str(), nullptr) && !CopyFileW(path.c_str(), copy.c_str(), TRUE)) return path;
+    g_kept.push_back({item, copy, size});
+    return copy;
+}
+
+bool is_marked(size_t item) {
+    if (const auto mark = g_marks.find(item); mark != g_marks.end()) return mark->second;
+    const intptr_t size = g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELITEM, static_cast<intptr_t>(item), nullptr);
+    if (size <= 0) return false;
+    std::vector<char>     buffer(static_cast<size_t>(size));
+    FarGetPluginPanelItem get{sizeof(get), static_cast<size_t>(size), reinterpret_cast<PluginPanelItem*>(buffer.data())};
+    return g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELITEM, static_cast<intptr_t>(item), &get) &&
+           (get.Item->Flags & PPIF_SELECTED);
+}
+
+uint64_t panel_item_size(size_t item) {
+    const intptr_t size = g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELITEM, static_cast<intptr_t>(item), nullptr);
+    if (size <= 0) return 0;
+    std::vector<char>     buffer(static_cast<size_t>(size));
+    FarGetPluginPanelItem get{sizeof(get), static_cast<size_t>(size), reinterpret_cast<PluginPanelItem*>(buffer.data())};
+    return g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELITEM, static_cast<intptr_t>(item), &get) ? get.Item->FileSize : 0;
+}
+
+std::wstring panel_item_name(size_t item) {
+    const intptr_t size = g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELITEM, static_cast<intptr_t>(item), nullptr);
+    if (size <= 0) return {};
+    std::vector<char>     buffer(static_cast<size_t>(size));
+    FarGetPluginPanelItem get{sizeof(get), static_cast<size_t>(size), reinterpret_cast<PluginPanelItem*>(buffer.data())};
+    if (!g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELITEM, static_cast<intptr_t>(item), &get) || !get.Item->FileName) return {};
+    return get.Item->FileName;
+}
+
+void forget_visit() {
+    g_marks.clear();
+    g_kept.clear();
+    if (!g_kept_dir.empty()) remove_kept_dir(g_kept_dir);
+    g_kept_dir.clear();
+}
+
+// The visit is over and the panels are on top: the files marked in it are
+// marked there, the cursor goes to `cursor`, and the copies are removed.
+void end_visit(size_t cursor) {
+    PanelInfo info{};
+    info.StructSize = sizeof(info);
+    const bool panel = g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELINFO, 0, &info) && info.PanelType == PTYPE_FILEPANEL;
+    if (panel && !g_marks.empty()) {
+        // With "selected files first" on, Far sorts the panel anew at the end of
+        // this, and the file the cursor is for has to be looked for.
+        const std::wstring name = cursor < info.ItemsNumber ? panel_item_name(cursor) : std::wstring();
+        g_far.PanelControl(PANEL_ACTIVE, FCTL_BEGINSELECTION, 0, nullptr);
+        for (const auto& [item, marked] : g_marks)
+            if (item < info.ItemsNumber)
+                g_far.PanelControl(PANEL_ACTIVE, FCTL_SETSELECTION, static_cast<intptr_t>(item), reinterpret_cast<void*>(static_cast<intptr_t>(marked)));
+        g_far.PanelControl(PANEL_ACTIVE, FCTL_ENDSELECTION, 0, nullptr);
+        if (!name.empty() && panel_item_name(cursor) != name)
+            for (size_t i = 0; i < info.ItemsNumber; ++i)
+                if (panel_item_name(i) == name) {
+                    cursor = i;
+                    break;
+                }
+    }
+    if (panel && cursor < info.ItemsNumber) {
+        PanelRedrawInfo there{sizeof(there), cursor, info.TopPanelItem};
+        g_far.PanelControl(PANEL_ACTIVE, FCTL_REDRAWPANEL, 0, &there);
+    }
+    forget_visit();
+}
+
 struct View {
     std::wstring        dir;
     std::wstring        file;     // not empty: the panel's files are not on a drive, and this is Far's copy of the one shown
@@ -362,12 +532,18 @@ struct View {
     int                 cols = 0;
     int                 rows = 0;
     std::wstring        title;
+    std::wstring        info;             // the row under it: the file's size; the terminal goes on from info_col
+    int                 info_col = 0;
+    bool                marked = false;   // the file the title names is marked in the panel, or will be
+    bool                back = false;     // the last step was to a picture before
     bool                dragging = false; // the left button is down: the picture goes with the pointer
     COORD               drag_at{};
 };
 
 constexpr int kViewPicture = 0; // the dialog's items
 constexpr int kViewTitle = 1;
+constexpr int kViewInfo = 2;
+constexpr int kViewTop = 2; // rows above the picture
 
 FarColor console_colour(unsigned fg, unsigned bg) {
     FarColor colour{};
@@ -377,7 +553,23 @@ FarColor console_colour(unsigned fg, unsigned bg) {
     return colour;
 }
 
-// The top row: which of the folder's pictures it is, and the file's name. The
+// "823 B", "45.3 KB", "4.2 MB": as Far counts them, 1024 to the next.
+std::wstring size_text(uint64_t bytes) {
+    if (bytes < 1024) return std::to_wstring(bytes) + L" B";
+    uint64_t       tenths = 0;
+    const wchar_t* unit = L"";
+    uint64_t       one = 1;
+    for (const wchar_t* name : {L" KB", L" MB", L" GB", L" TB"}) {
+        one *= 1024;
+        unit = name;
+        tenths = bytes / one * 10 + (bytes % one * 10 + one / 2) / one;
+        if (tenths < 10240) break;
+    }
+    return std::to_wstring(tenths / 10) + L"." + std::to_wstring(tenths % 10) + unit;
+}
+
+// The top row: which of the folder's pictures it is, and the file's name, with
+// Far's own sign before it if the file is marked. The
 // number is as wide as the last one, so that the name stays where it is. Far
 // draws its clock over the right end of that row, which is why the row is
 // there and not the picture.
@@ -390,20 +582,62 @@ void view_title(View& view) {
     const size_t slash = path.find_last_of(L'\\');
     const std::wstring number = std::to_wstring(view.goal + 1);
     const std::wstring count = std::to_wstring(view.pictures.size());
-    view.title = L" " + std::wstring(count.size() - number.size(), L' ') + number + L"/" + count + L"   " +
+    view.marked = is_marked(view.pictures[view.goal]);
+    view.title = L" " + std::wstring(count.size() - number.size(), L' ') + number + L"/" + count + (view.marked ? L" \x221A " : L"   ") +
                  (slash == std::wstring::npos ? path : path.substr(slash + 1));
     const size_t width = static_cast<size_t>(view.cols);
     if (view.title.size() < width) view.title.append(width - view.title.size(), L' ');
     view.title.resize(width);
+
+    // The second row, under the name: the file's size in a field of its own
+    // width, so that what the terminal writes after it stays where it is too.
+    constexpr size_t kSizeField = 12;
+    const size_t     name_col = 1 + count.size() * 2 + 1 + 3;
+    view.info = std::wstring(name_col, L' ') + size_text(panel_item_size(view.pictures[view.goal]));
+    view.info_col = static_cast<int>(name_col + kSizeField);
+    if (view.info.size() < width) view.info.append(width - view.info.size(), L' ');
+    view.info.resize(width);
 }
 
-// Asks the terminal for the picture, under the title row.
+// Puts both rows on the screen.
+void view_title_show(HANDLE dlg, View& view) {
+    g_far.SendDlgMessage(dlg, DM_SETTEXTPTR, kViewTitle, const_cast<wchar_t*>(view.title.c_str()));
+    g_far.SendDlgMessage(dlg, DM_SETTEXTPTR, kViewInfo, const_cast<wchar_t*>(view.info.c_str()));
+}
+
+// The line about the picture goes with the one that is shown: none while the
+// title is on another, which is yet to be taken out of its archive.
+void view_send_info(const View& view) {
+    if (view.goal == view.at && view.info_col < view.cols)
+        send(L"info;" + std::to_wstring(view.info_col) + L";1");
+    else
+        send(L"info");
+}
+
+// Tells the terminal of the picture `at`, if it can be shown without Far's help.
+void view_send_ahead(const View& view, size_t at) {
+    if (at >= view.pictures.size()) return;
+    std::wstring path;
+    if (view.file.empty()) {
+        if (!panel_picture(view.pictures[at], view.dir, path)) return;
+    } else if (const std::wstring* kept = kept_copy(view.pictures[at])) {
+        path = *kept;
+    } else {
+        return;
+    }
+    send(L"ahead;" + path);
+}
+
+// Asks the terminal for the picture, under the two rows of text.
 void view_send(const View& view) {
     std::wstring path = view.file;
     if (path.empty() && !panel_picture(view.pictures[view.at], view.dir, path)) return;
-    g_shown = L"img;0;1;" + std::to_wstring(view.cols) + L';' + std::to_wstring(view.rows - 1) + L';' + path;
+    g_shown = L"img;0;" + std::to_wstring(kViewTop) + L';' + std::to_wstring(view.cols) + L';' + std::to_wstring(view.rows - kViewTop) + L';' + path;
     send(g_shown);
     if (g_back != 0) send(L"back;" + std::to_wstring(g_back)); // said anew of every picture
+    view_send_info(view);
+    view_send_ahead(view, view.back ? view.at - 1 : view.at + 1); // the way the keys went comes first
+    view_send_ahead(view, view.back ? view.at + 1 : view.at - 1);
 }
 
 // A picture that Far has to take out of an archive first takes Far a while. So
@@ -432,6 +666,13 @@ void view_step(View& view, bool at_once = false) {
         stop_still_timer(view);
         return;
     }
+    if (const std::wstring* kept = kept_copy(view.pictures[view.goal])) { // been here before: nothing to wait for
+        stop_still_timer(view);
+        view.at = view.goal;
+        view.file = *kept;
+        view_send(view);
+        return;
+    }
     const ULONGLONG still = GetTickCount64() - g_paged_at;
     if (!at_once && still < g_pause_ms) {
         constexpr DWORD kAgainMs = 20; // the clock is coarse: the first call may be a little early
@@ -454,15 +695,26 @@ void view_show(HANDLE dlg, View& view, size_t at) {
     const bool      at_once = !g_repeat && now - g_paged_at >= g_pause_ms;
     g_paged_at = now; // also at the end of the list, where the key changes nothing
     if (at == view.goal) return;
+    view.back = at < view.goal;
     view.goal = at;
     view_title(view);
-    g_far.SendDlgMessage(dlg, DM_SETTEXTPTR, kViewTitle, const_cast<wchar_t*>(view.title.c_str()));
+    view_title_show(dlg, view);
     if (!files) {
+        view_send_info(view);
         view_step(view, at_once);
         return;
     }
     view.at = at;
     view_send(view);
+}
+
+// Ins and Del: the file the title names is marked, or no longer. The panel is
+// told when the view is left for good (end_visit).
+void view_mark(HANDLE dlg, View& view, bool marked) {
+    if (view.marked == marked) return;
+    g_marks[view.pictures[view.goal]] = marked;
+    view_title(view);
+    view_title_show(dlg, view);
 }
 
 void view_key(HANDLE dlg, View& view, const KEY_EVENT_RECORD& key) {
@@ -482,6 +734,8 @@ void view_key(HANDLE dlg, View& view, const KEY_EVENT_RECORD& key) {
     case VK_BACK: view_show(dlg, view, view.goal > 0 ? view.goal - 1 : 0); break;
     case VK_HOME: view_show(dlg, view, 0); break;
     case VK_END: view_show(dlg, view, last); break;
+    case VK_INSERT: view_mark(dlg, view, true); break;
+    case VK_DELETE: view_mark(dlg, view, false); break;
     case VK_ADD:
     case VK_OEM_PLUS: send(L"zoom;in"); break;
     case VK_SUBTRACT:
@@ -528,7 +782,8 @@ intptr_t WINAPI view_proc(HANDLE dlg, intptr_t msg, intptr_t param1, void* param
         return TRUE;
     case DN_CTLCOLORDLGITEM: {
         auto* colours = static_cast<FarDialogItemColors*>(param2);
-        for (size_t i = 0; i < colours->ColorsCount; ++i) colours->Colors[i] = console_colour(7, 0);
+        const unsigned text = param1 == kViewTitle && view && view->marked ? 14 : 7; // yellow, as marked files are in the panel
+        for (size_t i = 0; i < colours->ColorsCount; ++i) colours->Colors[i] = console_colour(text, 0);
         return TRUE;
     }
     case DN_CLOSE:
@@ -538,19 +793,21 @@ intptr_t WINAPI view_proc(HANDLE dlg, intptr_t msg, intptr_t param1, void* param
     case DN_RESIZECONSOLE: {
         if (!view) break;
         COORD size = *static_cast<COORD*>(param2);
-        if (size.X < 4 || size.Y < 3) break;
+        if (size.X < 4 || size.Y <= kViewTop) break;
         view->cols = size.X;
         view->rows = size.Y;
         view_title(*view);
         g_far.SendDlgMessage(dlg, DM_ENABLEREDRAW, FALSE, nullptr);
         COORD      origin{0, 0};
-        SMALL_RECT picture{0, 1, static_cast<SHORT>(size.X - 1), static_cast<SHORT>(size.Y - 1)};
+        SMALL_RECT picture{0, kViewTop, static_cast<SHORT>(size.X - 1), static_cast<SHORT>(size.Y - 1)};
         SMALL_RECT title{0, 0, static_cast<SHORT>(size.X - 1), 0};
+        SMALL_RECT about{0, 1, static_cast<SHORT>(size.X - 1), 1};
         g_far.SendDlgMessage(dlg, DM_RESIZEDIALOG, 0, &size);
         g_far.SendDlgMessage(dlg, DM_MOVEDIALOG, TRUE, &origin);
         g_far.SendDlgMessage(dlg, DM_SETITEMPOSITION, kViewPicture, &picture);
         g_far.SendDlgMessage(dlg, DM_SETITEMPOSITION, kViewTitle, &title);
-        g_far.SendDlgMessage(dlg, DM_SETTEXTPTR, kViewTitle, const_cast<wchar_t*>(view->title.c_str()));
+        g_far.SendDlgMessage(dlg, DM_SETITEMPOSITION, kViewInfo, &about);
+        view_title_show(dlg, *view);
         g_far.SendDlgMessage(dlg, DM_ENABLEREDRAW, TRUE, nullptr);
         view_send(*view); // the terminal dropped the picture with the old grid
         return TRUE;
@@ -579,10 +836,12 @@ void show_view(const std::wstring* borrowed = nullptr) {
             return;
     } else if (!file_panel(info)) {
         return;
+    } else {
+        forget_visit(); // one that did not come to its end
     }
     View view;
     if (borrowed)
-        view.file = *borrowed;
+        view.file = keep_copy(info.CurrentItem, *borrowed);
     else
         view.dir = panel_dir(info);
     std::wstring path;
@@ -600,19 +859,23 @@ void show_view(const std::wstring* borrowed = nullptr) {
     if (!g_far.AdvControl(&kPluginGuid, ACTL_GETFARRECT, 0, &screen)) return;
     view.cols = screen.Right - screen.Left + 1;
     view.rows = screen.Bottom - screen.Top + 1;
-    if (view.cols < 4 || view.rows < 3) return;
+    if (view.cols < 4 || view.rows <= kViewTop) return;
     view_title(view);
 
-    FarDialogItem items[2]{};
+    FarDialogItem items[3]{};
     items[kViewPicture].Type = DI_USERCONTROL; // draws nothing; it is what has the keyboard
-    items[kViewPicture].Y1 = 1;
+    items[kViewPicture].Y1 = kViewTop;
     items[kViewPicture].X2 = view.cols - 1;
     items[kViewPicture].Y2 = view.rows - 1;
     items[kViewPicture].Flags = DIF_FOCUS;
     items[kViewTitle].Type = DI_TEXT;
     items[kViewTitle].X2 = view.cols - 1;
     items[kViewTitle].Data = view.title.c_str();
-    const HANDLE dlg = g_far.DialogInit(&kPluginGuid, &kViewDialogGuid, 0, 0, view.cols - 1, view.rows - 1, nullptr, items, 2,
+    items[kViewInfo].Type = DI_TEXT;
+    items[kViewInfo].X2 = view.cols - 1;
+    items[kViewInfo].Y1 = items[kViewInfo].Y2 = 1;
+    items[kViewInfo].Data = view.info.c_str();
+    const HANDLE dlg = g_far.DialogInit(&kPluginGuid, &kViewDialogGuid, 0, 0, view.cols - 1, view.rows - 1, nullptr, items, 3,
                                         0, FDLG_NODRAWSHADOW, view_proc, &view);
     if (dlg == INVALID_HANDLE_VALUE) return;
 
@@ -642,14 +905,13 @@ void show_view(const std::wstring* borrowed = nullptr) {
         g_borrowed_cursor = view.pictures[view.goal];
         g_stepping = view.next >= 0;
         g_stepping_since = GetTickCount64();
+        g_step_item = view.next >= 0 ? static_cast<size_t>(view.next) : 0;
         g_ahead = 0;
         evaluate_later();
         return;
     }
 
-    // The panel's cursor is left on the picture last looked at.
-    PanelRedrawInfo redraw{sizeof(redraw), view.pictures[view.at], info.TopPanelItem};
-    g_far.PanelControl(PANEL_ACTIVE, FCTL_REDRAWPANEL, 0, &redraw);
+    end_visit(view.pictures[view.at]); // the cursor is left on the picture last looked at
     evaluate(); // takes the picture away, or puts back the Quick View panel's
 }
 
@@ -682,6 +944,10 @@ bool step_key(const KEY_EVENT_RECORD& key) {
     case VK_BACK: if (g_ahead > -kFar) --g_ahead; break;
     case VK_HOME: g_ahead = -kFar; break;
     case VK_END: g_ahead = kFar; break;
+    case VK_INSERT: // Far's own Ins would mark the file too, but go on to the next one
+    case VK_DELETE:
+        if (g_ahead == 0) g_marks[g_step_item] = key.wVirtualKeyCode == VK_INSERT;
+        return true;
     case VK_ESCAPE:
     case VK_F3:
     case VK_F10:
@@ -745,11 +1011,7 @@ void close_borrowed() {
     if (next < 0 || !known || window.Type != WTYPE_PANELS || !file_panel(info) || static_cast<size_t>(next) >= info.ItemsNumber ||
         !panel_picture_name(static_cast<size_t>(next), g_borrowed_name)) {
         if (g_stepping) send(L"leave"); // no next one after all
-        if (known && window.Type == WTYPE_PANELS && file_panel(info) && g_borrowed_cursor < info.ItemsNumber &&
-            g_borrowed_cursor != info.CurrentItem) {
-            PanelRedrawInfo there{sizeof(there), g_borrowed_cursor, info.TopPanelItem}; // the file the title named last
-            g_far.PanelControl(PANEL_ACTIVE, FCTL_REDRAWPANEL, 0, &there);
-        }
+        end_visit(g_borrowed_cursor); // the cursor: on the file the title named last
         g_stepping = false;
         g_ahead = 0;
         evaluate();
@@ -765,6 +1027,7 @@ void close_borrowed() {
     else {
         g_stepping = false;
         send(L"leave");
+        end_visit(static_cast<size_t>(next));
         evaluate();
     }
 }
@@ -844,12 +1107,16 @@ intptr_t WINAPI ProcessConsoleInputW(ProcessConsoleInputInfo* info) {
     // picture that is not a file on a drive goes to Far, and its viewer is awaited.
     if (g_borrowed == Borrowed::Awaited && rec.EventType == KEY_EVENT && rec.Event.KeyEvent.bKeyDown) {
         PanelInfo info{};
-        if (file_panel(info)) g_borrowed = Borrowed::No;
+        if (file_panel(info)) {
+            g_borrowed = Borrowed::No;
+            end_visit(info.CurrentItem);
+        }
     }
     if (g_enabled && g_view_on && !g_viewing && g_borrowed == Borrowed::No && rec.EventType == KEY_EVENT &&
         rec.Event.KeyEvent.bKeyDown && rec.Event.KeyEvent.wVirtualKeyCode == VK_F3 &&
         !(rec.Event.KeyEvent.dwControlKeyState & kModifiers) && borrowed_picture_under_cursor(g_borrowed_name)) {
         g_borrowed = Borrowed::Awaited;
+        forget_visit();
         g_stepping = false; // a step that came to nothing leaves nothing behind
         g_ahead = 0;
         g_stop = false;
@@ -884,4 +1151,5 @@ intptr_t WINAPI ProcessSynchroEventW(const ProcessSynchroEventInfo* info) {
 void WINAPI ExitFARW(const ExitInfo*) {
     if (g_enabled && !g_shown.empty()) send(L"clr");
     if (g_enabled && g_scroll >= 0) send(L"scroll"); // takes the word back
+    if (!g_kept_dir.empty()) remove_kept_dir(g_kept_dir);
 }

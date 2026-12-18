@@ -203,6 +203,37 @@ void plain_formats() {
     }
 }
 
+// What a file says it holds; the pixels do not matter here.
+void descriptions() {
+    const struct {
+        Bytes          file;
+        size_t         pixels; // bytes that follow the header
+        const wchar_t* format;
+        const wchar_t* details;
+    } files[] = {
+        {header(4, 4, kArgb), 64, L"DDS", L"32-bit with alpha"},
+        {header(4, 4, kXrgb), 64, L"DDS", L"32-bit"},
+        {header(4, 4, kRgb24), 48, L"DDS", L"24-bit"}, // the reader makes 32 bits of it
+        {header(4, 4, kGrey), 16, L"DDS", L"8-bit"},
+        {header(4, 4, kArgb, 1, 2 /* R32G32B32A32_FLOAT */), 256, L"DDS", L"128-bit float with alpha"},
+        {header(4, 4, kArgb, 1, 29 /* R8G8B8A8_UNORM_SRGB */), 64, L"DDS sRGB", L"32-bit with alpha"},
+        {header(8, 8, compressed(fourcc('D', 'X', 'T', '5')), 4), 64 + 16 * 3, L"DDS BC3 (DXT5)", L"4 mips"},
+        {header(4, 4, kArgb, 1, 98 /* BC7_UNORM */), 16, L"DDS BC7", L""},
+        {header(4, 4, kArgb, 1, 0, 0, true), 64 * 6, L"DDS", L"32-bit with alpha, cube map"},
+    };
+    for (const auto& f : files) {
+        Bytes file = f.file;
+        file.data.resize(file.data.size() + f.pixels);
+        DdsPicture p;
+        DDS_CHECK(decode(file, p));
+        const std::wstring got = p.format + L" | " + p.details;
+        const std::wstring want = std::wstring(f.format) + L" | " + f.details;
+        std::string        both = "described as: ";
+        for (const wchar_t c : got + L"; expected: " + want) both += static_cast<char>(c);
+        g_report(got == want, __FILE__, __LINE__, both);
+    }
+}
+
 void alpha_modes() {
     // The newer header can say what the alpha means.
     for (const uint32_t mode : {1u, 2u, 3u}) {
@@ -405,7 +436,10 @@ void bad_files() {
 void run_dds_tests(const char* which, Report report) {
     g_report = report;
     const std::string name = which;
-    if (name == "plain") plain_formats();
+    if (name == "plain") {
+        plain_formats();
+        descriptions();
+    }
     if (name == "alpha") alpha_modes();
     if (name == "blocks") block_formats();
     if (name == "levels") levels();

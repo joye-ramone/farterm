@@ -220,6 +220,43 @@ bool decode_plain(const Image& src, Alpha alpha, uint8_t* out) {
     return true;
 }
 
+uint32_t u32_at(const uint8_t* data, size_t size, size_t at) {
+    if (at + 4 > size) return 0;
+    return data[at] | static_cast<uint32_t>(data[at + 1]) << 8 | static_cast<uint32_t>(data[at + 2]) << 16 |
+           static_cast<uint32_t>(data[at + 3]) << 24;
+}
+
+// What the file holds, in words. Told from the file itself where the reader
+// turns an old format into another one on the way in.
+void describe(const uint8_t* data, size_t size, const TexMetadata& meta, DdsPicture& out) {
+    out.format = L"DDS";
+    switch (block_format(meta.format).kind) {
+    case Block::Bc1: out.format += L" BC1 (DXT1)"; break;
+    case Block::Bc2: out.format += L" BC2 (DXT3)"; break;
+    case Block::Bc3: out.format += L" BC3 (DXT5)"; break;
+    case Block::Bc4: out.format += L" BC4"; break;
+    case Block::Bc5: out.format += L" BC5"; break;
+    case Block::Bc6: out.format += L" BC6H"; break;
+    case Block::Bc7: out.format += L" BC7"; break;
+    case Block::None: {
+        constexpr uint32_t kAlpha = 0x1, kFourCc = 0x4; // of the flags of the old header's pixel format, at 80
+        const uint32_t     flags = u32_at(data, size, 80);
+        const bool         old = (flags & kFourCc) == 0;
+        const uint32_t     bits = old ? u32_at(data, size, 88) : static_cast<uint32_t>(BitsPerPixel(meta.format));
+        if (bits > 0 && bits <= 128) out.details = std::to_wstring(bits) + L"-bit";
+        if (FormatDataType(meta.format) == FORMAT_TYPE_FLOAT) out.details += L" float";
+        if (old ? (flags & kAlpha) != 0 : HasAlpha(meta.format)) out.details += L" with alpha";
+        break;
+    }
+    }
+    if (IsSRGB(meta.format)) out.format += L" sRGB";
+    const auto add = [&](const std::wstring& what) { out.details += (out.details.empty() ? L"" : L", ") + what; };
+    if (meta.mipLevels > 1) add(std::to_wstring(meta.mipLevels) + L" mips");
+    if (meta.IsCubemap()) add(meta.arraySize > 6 ? std::to_wstring(meta.arraySize / 6) + L" cube maps" : L"cube map");
+    else if (meta.arraySize > 1) add(L"array of " + std::to_wstring(meta.arraySize));
+    if (meta.depth > 1) add(L"volume of " + std::to_wstring(meta.depth));
+}
+
 } // namespace
 
 bool decode_dds(const uint8_t* data, size_t size, int box_width, int box_height, const DdsLimits& limits, DdsPicture& out) {
@@ -288,5 +325,6 @@ bool decode_dds(const uint8_t* data, size_t size, int box_width, int box_height,
     out.height = static_cast<int>(level->height);
     out.full_width = static_cast<int>(meta.width);
     out.full_height = static_cast<int>(meta.height);
+    describe(data, size, meta, out);
     return true;
 }

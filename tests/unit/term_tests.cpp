@@ -10,6 +10,7 @@
 //                            decode the DDS files listed in <file> (dds_tests.cpp)
 
 #include "terminal.h"
+#include "upright.h"
 #include "zoom.h"
 
 #include <cstdio>
@@ -657,6 +658,27 @@ void test_picture_view_words() {
     CHECK_EQ(cmd.path, std::wstring(L"C:\\d.png"));
     CHECK(!x.t.take_image_command(cmd));
 
+    // Pictures that may be asked for next follow theirs; their names may hold a ';'.
+    x.feed("\x1b]9999;img;0;1;80;24;C:\\e.png" ST "\x1b]9999;ahead;C:\\a;b.png" ST "\x1b]9999;ahead;" ST "\x1b]9999;ahead" ST
+           "\x1b]9999;ahead;\xff" ST);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.view == ViewOp::None);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.view == ViewOp::Ahead && !cmd.clear);
+    CHECK_EQ(cmd.path, std::wstring(L"C:\\a;b.png"));
+    CHECK(!x.t.take_image_command(cmd));
+
+    // Where a line about the picture goes.
+    x.feed("\x1b]9999;info;12;1" ST "\x1b]9999;info" ST "\x1b]9999;info;" ST "\x1b]9999;info;1" ST "\x1b]9999;info;-1;1" ST
+           "\x1b]9999;info;1;2;3" ST "\x1b]9999;infos" ST);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.view == ViewOp::Info && !cmd.clear);
+    CHECK_EQ(cmd.info_col, 12);
+    CHECK_EQ(cmd.info_row, 1);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.view == ViewOp::Info && cmd.info_col == -1);
+    CHECK(!x.t.take_image_command(cmd));
+
     // Words that make no sense are dropped.
     x.feed("\x1b]9999;zoom;" ST "\x1b]9999;zoom;closer" ST "\x1b]9999;zoom;in;5" ST "\x1b]9999;zoom;in;-1;2" ST
            "\x1b]9999;zoom;fit;1;1" ST "\x1b]9999;zoom;in;1;2;3" ST "\x1b]9999;pan;1" ST "\x1b]9999;pan;1;x" ST
@@ -668,6 +690,49 @@ void test_picture_view_words() {
     int waiting = 0;
     while (x.t.take_image_command(cmd)) ++waiting;
     CHECK(waiting > 0 && waiting <= 64);
+}
+
+// A photo is turned the way its file says it was taken (upright.h).
+void test_photo_orientation() {
+    // What each orientation looks like as stored, of a picture that is upright
+    //   A B C
+    //   D E F
+    struct Stored {
+        int         orientation;
+        int         width;
+        const char* pixels;
+    };
+    const Stored stored[] = {{1, 3, "ABCDEF"}, {2, 3, "CBAFED"}, {3, 3, "FEDCBA"}, {4, 3, "DEFABC"},
+                             {5, 2, "ADBECF"}, {6, 2, "CFBEAD"}, {7, 2, "FCEBDA"}, {8, 2, "DAEBFC"},
+                             {0, 3, "ABCDEF"}, {9, 3, "ABCDEF"}};
+    for (const Stored& s : stored) {
+        std::vector<uint8_t> pixels;
+        for (const char* p = s.pixels; *p; ++p)
+            for (int i = 0; i < 4; ++i) pixels.push_back(static_cast<uint8_t>(*p + i));
+        int w = s.width;
+        int h = 6 / s.width;
+        turn_upright(pixels, w, h, s.orientation);
+        CHECK_EQ(w, 3);
+        CHECK_EQ(h, 2);
+        CHECK_EQ(is_sideways(s.orientation), s.width == 2);
+        std::string got;
+        bool        whole = true;
+        for (size_t i = 0; i < pixels.size(); i += 4) {
+            got += static_cast<char>(pixels[i]);
+            for (size_t k = 1; k < 4; ++k) whole = whole && pixels[i + k] == pixels[i] + k;
+        }
+        CHECK_EQ(got, std::string("ABCDEF"));
+        CHECK(whole);
+    }
+    // Larger than the squares it is done in: there and back.
+    std::vector<uint8_t> big(100 * 70 * 4);
+    for (size_t i = 0; i < big.size(); ++i) big[i] = static_cast<uint8_t>(i * 31 >> 3);
+    const std::vector<uint8_t> before = big;
+    int                        w = 100, h = 70;
+    turn_upright(big, w, h, 6);
+    CHECK(w == 70 && h == 100 && big != before);
+    turn_upright(big, w, h, 8);
+    CHECK(w == 100 && h == 70 && big == before);
 }
 
 // Where the picture lies when it is looked at closer (zoom.h).
@@ -1121,6 +1186,7 @@ const TestCase kTests[] = {
     {"dds: plain formats", test_dds_plain},
     {"dds: what alpha means", test_dds_alpha},
     {"dds: block compressed formats", test_dds_blocks},
+    {"photo orientation", test_photo_orientation},
     {"dds: smaller copies, cubes", test_dds_levels},
     {"dds: damaged files", test_dds_bad},
 };

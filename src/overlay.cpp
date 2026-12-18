@@ -10,6 +10,74 @@ namespace {
 constexpr double kDetailPixels = 24e6;
 constexpr double kDetailSide = 8192;
 
+constexpr int kMaxAhead = 2; // pictures named with "ahead": the one after and the one before
+
+// The pixels a picture may have to fill its cells.
+SIZE box_of(const App& app, const Overlay& ov) {
+    return {ov.cols * app.renderer.cell_width(), ov.rows * app.renderer.cell_height()};
+}
+
+bool made_for(const DecodedImage& image, SIZE box) { return image.max_width == box.cx && image.max_height == box.cy; }
+
+AheadPicture* find_ahead(Overlay& ov, const std::wstring& path) {
+    for (AheadPicture& a : ov.ahead)
+        if (a.path == path) return &a;
+    return nullptr;
+}
+
+// Puts a decoded picture on the screen. The one that was there is kept for a
+// step back, unless it was decoded for looking closer: that is too much to keep.
+void put_on_screen(App& app, Session& s, std::unique_ptr<DecodedImage> image, uint64_t id) {
+    Overlay&                      ov = s.overlay;
+    std::unique_ptr<DecodedImage> old = std::move(ov.image);
+    ov.image = std::move(image);
+    ov.image_for = id;
+    ov.pixels_id = ++app.next_pixels_id;
+    if (old && old->path != ov.image->path && made_for(*old, box_of(app, ov))) {
+        AheadPicture* a = find_ahead(ov, old->path);
+        if (!a) {
+            ov.ahead.emplace_back();
+            a = &ov.ahead.back();
+            a->path = old->path;
+        }
+        a->image = std::move(old);
+        a->decode_id = 0; // if it was being decoded ahead, that is no longer waited for
+        a->failed = false;
+    }
+    if (&s == &cur(app)) invalidate_all(app);
+}
+
+// The picture asked for, if it was decoded ahead. True if it is on the screen now.
+bool take_ahead(App& app, Session& s) {
+    Overlay&      ov = s.overlay;
+    AheadPicture* a = find_ahead(ov, ov.path);
+    if (!a || !a->image || !made_for(*a->image, box_of(app, ov))) return false;
+    std::unique_ptr<DecodedImage> image = std::move(a->image);
+    ov.ahead.erase(ov.ahead.begin() + (a - ov.ahead.data()));
+    put_on_screen(app, s, std::move(image), ov.id);
+    return true;
+}
+
+// Decodes the next of the pictures that may be asked for, once the one that was
+// asked for is on the screen and nothing else is being decoded.
+void decode_ahead(App& app, Session& s) {
+    Overlay& ov = s.overlay;
+    if (!ov.active || !ov.image || ov.image_for != ov.id || ov.leaving || s.decoding || s.ahead_id != 0) return;
+    std::erase_if(ov.ahead, [](const AheadPicture& a) { return !a.wanted; });
+    const SIZE box = box_of(app, ov);
+    for (AheadPicture& a : ov.ahead) {
+        if (a.failed || a.path == ov.path || (a.image && made_for(*a.image, box))) continue;
+        a.image.reset(); // made for cells of another size
+        a.decode_id = ++app.next_decode_id;
+        a.box = box;
+        if (decode_image_async(app.hwnd, kMsgImageDecoded, a.decode_id, a.path, box.cx, box.cy))
+            s.ahead_id = a.decode_id;
+        else
+            a.failed = true;
+        if (s.ahead_id != 0) return;
+    }
+}
+
 } // namespace
 
 void clear_overlay(App& app, Session& s) {
@@ -41,7 +109,20 @@ void request_decode(App& app, Session& s) {
         max_w = std::max(max_w, static_cast<int>(std::ceil(w * keep)));
         max_h = std::max(max_h, static_cast<int>(std::ceil(h * keep)));
     }
-    if (decode_image_async(app.hwnd, kMsgImageDecoded, s.decode_id, ov.path, max_w, max_h))
+    if (AheadPicture* a = find_ahead(ov, ov.path);
+        a && s.ahead_id != 0 && a->decode_id == s.ahead_id && a->box.cx == max_w && a->box.cy == max_h) {
+        // It is being decoded already: that one is waited for.
+        s.decode_id = s.ahead_id;
+        s.ahead_id = 0;
+        s.decoding = true;
+        ov.ahead.erase(ov.ahead.begin() + (a - ov.ahead.data()));
+        return;
+    }
+    // On the screen already, decoded ahead or a moment ago: only looked at again if the file is another by now.
+    FileStamp known;
+    if (ov.image && ov.image_for == ov.id && ov.image->path == ov.path && made_for(*ov.image, {max_w, max_h}))
+        known = ov.image->stamp;
+    if (decode_image_async(app.hwnd, kMsgImageDecoded, s.decode_id, ov.path, max_w, max_h, known))
         s.decoding = true;
     else
         clear_overlay(app, s);
@@ -76,6 +157,8 @@ static void apply_view_op(App& app, Session& s, const ImageCommand& cmd) {
     case ViewOp::Pan: pan_view(v, cmd.dx * cell_w, cmd.dy * cell_h, box_w, box_h, pic_w, pic_h); break;
     case ViewOp::Back:
     case ViewOp::Leave:
+    case ViewOp::Ahead:
+    case ViewOp::Info:
     case ViewOp::None: return;
     }
     if (v.zoom == ov.view.zoom && v.cx == ov.view.cx && v.cy == ov.view.cy) return;
@@ -109,6 +192,28 @@ void apply_image_command(App& app, Session& s, const ImageCommand& cmd) {
         SetTimer(app.hwnd, kSettleTimer, kSettleTickMs, nullptr);
         return;
     }
+    if (cmd.view == ViewOp::Info) {
+        Overlay& ov = s.overlay;
+        if (!ov.active || (ov.info_col == cmd.info_col && ov.info_row == cmd.info_row)) return;
+        ov.info_col = cmd.info_col;
+        ov.info_row = cmd.info_row;
+        if (&s == &cur(app)) invalidate_all(app);
+        return;
+    }
+    if (cmd.view == ViewOp::Ahead) {
+        Overlay& ov = s.overlay;
+        if (!ov.active || !is_allowed_image_path(cmd.path) || cmd.path == ov.path) return;
+        if (std::ranges::count_if(ov.ahead, &AheadPicture::wanted) >= kMaxAhead) return;
+        AheadPicture* a = find_ahead(ov, cmd.path);
+        if (!a) {
+            ov.ahead.emplace_back();
+            a = &ov.ahead.back();
+            a->path = cmd.path;
+        }
+        a->wanted = true;
+        decode_ahead(app, s);
+        return;
+    }
     if (cmd.view != ViewOp::None) {
         apply_view_op(app, s, cmd);
         return;
@@ -138,11 +243,16 @@ void apply_image_command(App& app, Session& s, const ImageCommand& cmd) {
     ov.path = cmd.path;
     ov.view = PictureView{}; // a new picture is seen whole
     ov.back = kBackCells;    // and on the cells, unless its "back" follows (taken before anything is painted)
+    ov.info_col = ov.info_row = -1; // the same goes for "info"
     ov.detail = false;
     ov.pinned = false;
     ov.leaving = false; // if it was held, it stays so until this picture is pinned
     ov.requested_at = GetTickCount64();
     SetTimer(app.hwnd, kSettleTimer, kSettleTickMs, nullptr);
+    // What was ahead of the picture before: gone with the next step, unless it is named again.
+    std::erase_if(ov.ahead, [&](const AheadPicture& a) { return !a.wanted && a.path != ov.path; });
+    for (AheadPicture& a : ov.ahead) a.wanted = false;
+    take_ahead(app, s);
     request_decode(app, s);
     if (&s == &cur(app)) invalidate_all(app);
 }
@@ -216,10 +326,29 @@ bool settle_overlay(App& app, Session& s) {
     return false;
 }
 
+// A picture that may be asked for next is ready.
+static void on_ahead_decoded(App& app, Session& s, std::unique_ptr<DecodedImage> result) {
+    s.ahead_id = 0;
+    for (AheadPicture& a : s.overlay.ahead)
+        if (a.decode_id == result->id) {
+            a.decode_id = 0;
+            a.failed = !result->ok;
+            if (result->ok) a.image = std::move(result);
+            break;
+        }
+    if (s.overlay.active && s.overlay.image_for != s.overlay.id) take_ahead(app, s); // asked for in the meantime
+    decode_ahead(app, s);
+}
+
 void on_image_decoded(App& app, std::unique_ptr<DecodedImage> result) {
     Session* found = nullptr;
-    for (const auto& s : app.tabs)
+    for (const auto& s : app.tabs) {
         if (s->decoding && s->decode_id == result->id) found = s.get();
+        if (s->ahead_id == result->id) {
+            on_ahead_decoded(app, *s, std::move(result));
+            return;
+        }
+    }
     if (!found) return; // its tab is gone
 
     Session&       s = *found;
@@ -231,6 +360,10 @@ void on_image_decoded(App& app, std::unique_ptr<DecodedImage> result) {
     }
     Overlay& ov = s.overlay;
     if (!ov.active) return;
+    if (result->unchanged) { // what is on the screen is the file as it is
+        decode_ahead(app, s);
+        return;
+    }
     // A picture that has been passed by already is still a step on from the one
     // on the screen: with a key held down, that is how one sees them go by.
     const bool passed = decoded_for != ov.id;
@@ -239,10 +372,8 @@ void on_image_decoded(App& app, std::unique_ptr<DecodedImage> result) {
         if (!ov.leaving) clear_overlay(app, s); // a leaving one goes by itself, when the screen is at rest
         return;
     }
-    ov.image = std::move(result);
-    ov.image_for = decoded_for;
-    ov.pixels_id = ++app.next_pixels_id;
-    if (&s == &cur(app)) invalidate_all(app);
+    put_on_screen(app, s, std::move(result), decoded_for);
+    decode_ahead(app, s);
 }
 
 // Fills in what the renderer needs, or returns false if no image is visible.
@@ -274,5 +405,13 @@ bool overlay_view(Session& s, OverlayView& view, const uint32_t* palette) {
     view.full_width = ov.image->full_width > 0 ? ov.image->full_width : ov.image->width;
     view.full_height = ov.image->full_height > 0 ? ov.image->full_height : ov.image->height;
     view.view = current ? ov.view : PictureView{};
+    if (current && ov.info_col >= 0 && ov.info_row >= 0 && ov.info_row < s.term.rows()) {
+        ov.info = ov.image->format;
+        for (const std::wstring& part : {std::to_wstring(view.full_width) + L" \u00D7 " + std::to_wstring(view.full_height), ov.image->details})
+            if (!part.empty()) ov.info += (ov.info.empty() ? L"" : L"   ") + part;
+        view.info = &ov.info;
+        view.info_col = ov.info_col;
+        view.info_row = ov.info_row;
+    }
     return true;
 }

@@ -80,13 +80,13 @@ function Test-Images([string]$A, [string]$B) {
 }
 
 # A new Far profile with the plugin in it, a folder of pictures, and the command line that starts Far there.
-function New-FarSetup {
+function New-FarSetup([string]$Left = 'pictures') {
     if (-not $Far) { return $null }
     if (-not (Test-Path $Far)) { throw "Far not found: $Far" }
     $plugin = "$repo\out\farterm"
     if (-not (Test-Path "$plugin\farterm.dll")) { return $null }
     $prof = "$WorkDir\far-profile"
-    $command = "`"$Far`" -s `"$prof`" `"$prof`" `"$WorkDir\pictures`" `"$WorkDir\other`""
+    $command = "`"$Far`" -s `"$prof`" `"$prof`" `"$WorkDir\$Left`" `"$WorkDir\other`""
     $fresh = -not (Test-Path "$prof\generalconfig.db")
     New-Item -ItemType Directory -Force "$prof\Plugins", "$WorkDir\pictures", "$WorkDir\other" | Out-Null
     if (Test-Path "$prof\Plugins\FarTermQView") { Remove-Item "$prof\Plugins\FarTermQView" -Recurse -Force }   # the plugin's name before v0.1.2
@@ -397,6 +397,110 @@ $tests['far: a DDS texture shows, clear where it is transparent'] = {
     if ($orange -lt 5700 -or $orange -gt 7700) { return "the left half of the texture should show and the right half be clear ($orange orange pixels counted, see $WorkDir\fardds_s1.png)" }
 }
 
+# Photographs for the view: p1.jpg is stored lying on its side - upright it is 900 x 1800, red above, blue below -,
+# p2.jpg (green) and p3.jpg (orange) are 48 million pixels each, p4.jpg is magenta.
+function New-Photos {
+    Add-Type -AssemblyName PresentationCore, WindowsBase
+    $dir = "$WorkDir\photos"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $save = {
+        param($name, $w, $h, $first, $second, $orientation)
+        $row = New-Object byte[] ($w * 3)
+        for ($x = 0; $x -lt $w; $x++) { $c = if ($x -lt $w / 2) { $first } else { $second }; $row[3 * $x] = $c[2]; $row[3 * $x + 1] = $c[1]; $row[3 * $x + 2] = $c[0] }
+        $px = New-Object byte[] ($w * 3 * $h)
+        for ($y = 0; $y -lt $h; $y++) { [Buffer]::BlockCopy($row, 0, $px, $y * $w * 3, $w * 3) }
+        $src = [Windows.Media.Imaging.BitmapSource]::Create($w, $h, 96, 96, [Windows.Media.PixelFormats]::Bgr24, $null, $px, $w * 3)
+        $meta = New-Object Windows.Media.Imaging.BitmapMetadata 'jpg'
+        if ($orientation) { $meta.SetQuery('/app1/ifd/{ushort=274}', [uint16]$orientation) }
+        $e = New-Object Windows.Media.Imaging.JpegBitmapEncoder; $e.QualityLevel = 95
+        $e.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($src, $null, $meta, $null))
+        $s = [IO.File]::Create("$dir\$name"); $e.Save($s); $s.Close()
+    }
+    if (-not (Test-Path "$dir\p3.jpg")) {
+        & $save 'p1.jpg' 1800 900 @(220, 0, 0) @(0, 0, 220) 6
+        & $save 'p2.jpg' 8000 6000 @(0, 180, 0) @(0, 180, 0) 0
+        & $save 'p3.jpg' 8000 6000 @(255, 128, 0) @(255, 128, 0) 0
+    }
+    & $save 'p4.jpg' 800 600 @(200, 0, 200) @(200, 0, 200) 0
+}
+
+# The colour in the middle of a photograph, or at a place of it, by name.
+function Get-ColourAt([string]$File, [int]$X = 540, [int]$Y = 310) {
+    $bmp = New-Object Drawing.Bitmap $File; $c = $bmp.GetPixel($X, $Y); $bmp.Dispose()
+    $known = @{ red = @(220, 0, 0); blue = @(0, 0, 220); green = @(0, 180, 0); orange = @(255, 128, 0); magenta = @(200, 0, 200); white = @(255, 255, 255); black = @(0, 0, 0) }
+    foreach ($k in $known.Keys) { $v = $known[$k]; if ([Math]::Abs($c.R - $v[0]) + [Math]::Abs($c.G - $v[1]) + [Math]::Abs($c.B - $v[2]) -lt 24) { return $k } }
+    "($($c.R) $($c.G) $($c.B))"
+}
+
+# How many pixels of a text row of the left panel's first column (0: the first file) or, with -Title, of the view's title are yellow.
+function Get-YellowCount([string]$File, [int]$Row, [switch]$Title) {
+    $bmp = New-Object Drawing.Bitmap $File; $n = 0
+    $top = if ($Title) { 26 } else { 82 + 19 * $Row }
+    for ($y = $top; $y -lt $top + 18; $y++) { for ($x = 12; $x -lt 265; $x++) { $c = $bmp.GetPixel($x, $y); if ($c.R -gt 170 -and $c.G -gt 170 -and $c.B -lt 100) { $n++ } } }
+    $bmp.Dispose(); $n
+}
+
+# How many pixels of text the view's second row has in the cells from $From on, up to $To: the file's size comes first, then what the terminal writes.
+function Get-InfoCount([string]$File, [int]$From, [int]$To = 110) {
+    $bmp = New-Object Drawing.Bitmap $File; $n = 0
+    for ($y = 45; $y -lt 62; $y++) { for ($x = 8 + 9 * $From; $x -lt 8 + 9 * $To; $x++) { if ($bmp.GetPixel($x, $y).G -gt 100) { $n++ } } }
+    $bmp.Dispose(); $n
+}
+
+# A photo taken on its side stands up; Ins and Del mark files, which the panel shows after Esc.
+$tests['far: a photo stands upright, and Ins and Del mark files in the view'] = {
+    $farCmd = New-FarSetup 'photos'
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
+    New-Photos
+    $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
+    $t = '{CLIENT:1089:595}{SLEEP:1500}{DOWN}{SLEEP:300}{VK:114}{SLEEP:1800}{SHOT:1}' +  # F3 on p1.jpg
+         '{VK:45}{SLEEP:500}{SHOT:2}' +                                                 # Ins: marked
+         '{VK:34}{SLEEP:1500}{VK:45}{SLEEP:300}{VK:46}{SLEEP:500}{SHOT:3}' +            # PgDn, Ins and Del: p2.jpg is not
+         '{VK:34}{SLEEP:1500}{VK:45}{SLEEP:500}{SHOT:4}' +                              # PgDn, Ins: p3.jpg is
+         '{ESC}{SLEEP:1200}{DOWN}{SLEEP:500}{SHOT:5}' +                                 # the panel, the cursor out of the way, on p4.jpg
+         '{F10}{SLEEP:600}{ENTER}{SLEEP:800}'
+    $r = Invoke-Drive 'farmark' $ini $t -StartWaitMs 3000 -StartTitle '} - Far'
+    $script:last = $r
+    Add-Type -AssemblyName System.Drawing
+    $f = "$WorkDir\farmark_s"
+    $up = "$(Get-ColourAt "${f}1.png" 540 180) above $(Get-ColourAt "${f}1.png" 540 480), $(Get-ColourAt "${f}1.png" 300 310) beside"
+    if ($up -ne 'red above blue, black beside') { return "the photo should stand upright, red above blue, black beside: $up (see ${f}1.png)" }
+    $next = "$(Get-ColourAt "${f}3.png"), $(Get-ColourAt "${f}4.png")"
+    if ($next -ne 'green, orange') { return "PgDn should show the green picture, then the orange one: $next (see ${f}3.png, ${f}4.png)" }
+    $titles = 1..4 | ForEach-Object { Get-YellowCount "$f$_.png" -Title }
+    if ($titles[0] -gt 0 -or $titles[1] -lt 50 -or $titles[2] -gt 0 -or $titles[3] -lt 50) { return "the title should be yellow on marked files only, the second and fourth photograph; yellow pixels: $($titles -join ', ') (see ${f}*.png)" }
+    # The name starts in cell 7; the size has twelve cells, the rest is the terminal's.
+    $info = 1, 3, 4 | ForEach-Object { "$(Get-InfoCount "$f$_.png" 7 19)/$(Get-InfoCount "$f$_.png" 19 60)" }
+    foreach ($i in $info) { $a, $b = $i -split '/'; if ([int]$a -lt 40 -or [int]$b -lt 120) { return "the second row should have the file's size and what is known of the picture; pixels of text in either: $($info -join ', ') (see ${f}*.png)" } }
+    $rows = 0..3 | ForEach-Object { Get-YellowCount "${f}5.png" $_ }
+    if ($rows[0] -lt 30 -or $rows[1] -gt 0 -or $rows[2] -lt 30 -or $rows[3] -gt 0) { return "the panel should show p1.jpg and p3.jpg marked; yellow pixels of the four rows: $($rows -join ', ') (see ${f}5.png)" }
+}
+
+# The next picture is decoded ahead; if its file is written anew in the meantime, the new one is shown all the same.
+$tests['far: a picture decoded ahead is not shown if its file has changed'] = {
+    $farCmd = New-FarSetup 'photos'
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
+    New-Photos
+    $f = "$WorkDir\farahead_s"
+    Remove-Item "${f}*.png" -ErrorAction SilentlyContinue
+    $swap = Start-Job -ArgumentList "${f}1.png", "$WorkDir\photos" {   # once p3.jpg has been photographed, p4.jpg turns into the picture p1.jpg
+        param($shot, $dir)
+        $until = (Get-Date).AddSeconds(60)
+        while (-not (Test-Path $shot)) { if ((Get-Date) -gt $until) { return 'too late' }; Start-Sleep -Milliseconds 100 }
+        [IO.File]::WriteAllBytes("$dir\p4.jpg", [IO.File]::ReadAllBytes("$dir\p1.jpg")); 'changed'
+    }
+    $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
+    $t = '{CLIENT:1089:595}{SLEEP:1500}{DOWN}{DOWN}{DOWN}{SLEEP:300}{VK:114}{SLEEP:2500}{SHOT:1}{SLEEP:2500}' +  # F3 on p3.jpg; p4.jpg is decoded ahead
+         '{VK:34}{SLEEP:1500}{SHOT:2}{VK:33}{SLEEP:1500}{SHOT:3}{ESC}{SLEEP:1200}{F10}{SLEEP:600}{ENTER}{SLEEP:800}'
+    $r = Invoke-Drive 'farahead' $ini $t -StartWaitMs 3000 -StartTitle '} - Far'
+    $script:last = $r
+    $changed = Receive-Job $swap -Wait -AutoRemoveJob
+    if ($changed -ne 'changed') { return "the file could not be changed in time: $changed" }
+    Add-Type -AssemblyName System.Drawing
+    $seen = "$(Get-ColourAt "${f}1.png"); $(Get-ColourAt "${f}2.png" 540 180) above $(Get-ColourAt "${f}2.png" 540 480); $(Get-ColourAt "${f}3.png")"
+    if ($seen -ne 'orange; red above blue; orange') { return "expected orange; red above blue; orange - seen: $seen (see ${f}*.png)" }
+}
+
 # B in the view: what shows where the picture is transparent - black, white, grey and white squares.
 $tests['far: B in the picture view changes what is behind the picture'] = {
     $farCmd = New-FarSetup
@@ -448,6 +552,30 @@ $tests['far: F3 shows a picture that is inside an archive'] = {
     if ($n[4] -lt 5700 -or $n[4] -gt 7700) { return "F3 after Esc should show the texture again: the cursor is left on the picture last seen; $seen" }
 }
 
+# Going back in an archive shows the kept copy; marks made there are in the archive's panel after Esc, and no copy is left behind.
+$tests['far: marking and going back in an archive'] = {
+    $farCmd = New-FarSetup
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
+    if (-not (Test-Path (Join-Path (Split-Path $Far) 'Plugins\arclite'))) { return 'SKIP: this Far has no archive plugin (arclite)' }
+    $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
+    $before = @(Get-ChildItem $env:TEMP -Directory -Filter 'farterm-kept-*').Count
+    $t = '{CLIENT:1089:595}{SLEEP:1500}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{CTRL:34}{SLEEP:1500}{DOWN}{SLEEP:300}{VK:114}{SLEEP:1500}' +   # into e_many.zip, F3 on its first
+         '{VK:45}{SLEEP:400}{VK:34}{SLEEP:1000}{VK:34}{SLEEP:1000}{VK:45}{SLEEP:400}{SHOT:1}' +   # Ins on 1, on to 3, Ins
+         '{VK:33}{SLEEP:150}{SHOT:2}{VK:33}{SLEEP:150}{SHOT:3}' +                                 # back to 2 and 1
+         '{VK:34}{SLEEP:400}{VK:34}{SLEEP:400}{VK:34}{SLEEP:1000}{SHOT:4}' +                      # over both again to 4, which Far takes out
+         '{ESC}{SLEEP:1500}{SHOT:5}{F10}{SLEEP:600}{ENTER}{SLEEP:800}'
+    $r = Invoke-Drive 'farkept' $ini $t -StartWaitMs 3000 -StartTitle '} - Far'
+    $script:last = $r
+    Add-Type -AssemblyName System.Drawing
+    $f = "$WorkDir\farkept_s"
+    $at = 1..4 | ForEach-Object { $bmp = New-Object Drawing.Bitmap "$f$_.png"; $c = $bmp.GetPixel(540, 310); $bmp.Dispose(); if ([Math]::Abs($c.B - 200) -le 2) { [int][Math]::Round($c.R / 6) } else { 0 } }
+    if (($at -join ', ') -ne '3, 2, 1, 4') { return "expected the pictures 3, 2, 1, 4 - seen: $($at -join ', ') (see ${f}*.png)" }
+    $rows = 0..3 | ForEach-Object { Get-YellowCount "${f}5.png" $_ }
+    if ($rows[0] -lt 30 -or $rows[1] -gt 0 -or $rows[2] -lt 30 -or $rows[3] -gt 0) { return "the archive's panel should show its first and third file marked; yellow pixels of the first four rows: $($rows -join ', ') (see ${f}5.png)" }
+    $after = @(Get-ChildItem $env:TEMP -Directory -Filter 'farterm-kept-*').Count
+    if ($after -gt $before) { return "the copies of the archive's files should be gone, but a folder farterm-kept-* is left in $env:TEMP" }
+}
+
 # PgDn held down in an archive goes over the files: the title follows the key, the picture is taken out when the key has rested.
 $tests['far: PgDn held in an archive goes over the names, then shows the picture'] = {
     $farCmd = New-FarSetup
@@ -474,6 +602,10 @@ $tests['far: PgDn held in an archive goes over the names, then shows the picture
     if ($at -contains 0) { return "a picture should be on the screen all the time; $seen" }
     if (($at[0..6] | Where-Object { $_ -ne 2 })) { return "the first press should show the second picture, and it should stay while the key is down; $seen" }
     if ($titles.Count -lt 6) { return "the title should follow the key while it is down; $seen" }
+    # The size follows the key as the name does; the rest is the picture's, and goes until the next one is there.
+    $info = 1, 3, 6, 8 | ForEach-Object { "$(Get-InfoCount "$WorkDir\farhold_s$_.png" 9 21)/$(Get-InfoCount "$WorkDir\farhold_s$_.png" 21 62)" }
+    $n = $info | ForEach-Object { , [int[]]($_ -split '/') }
+    if (($n | Where-Object { $_[0] -lt 40 }) -or $n[0][1] -lt 120 -or $n[1][1] -ne 0 -or $n[2][1] -ne 0 -or $n[3][1] -lt 120) { return "second row: the size should be there all the time, the rest only with the picture the title names; pixels of text in either, photographs 1, 3, 6, 8: $($info -join ', '); $seen" }
     if ($at[7] -ne 26) { return "a press and twenty-four repeats from the first picture should end on the 26th; $seen" }
     if ($at[8] -ne 25) { return "PgUp should then show the one before; $seen" }
 }

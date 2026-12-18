@@ -30,6 +30,9 @@ struct OverlayView {
     int            full_height = 0;
     PictureView    view;
     int            back = 0;         // what shows where the picture is transparent (kBack... in terminal.h)
+    const std::wstring* info = nullptr; // a line about the picture, written on the cells from here on if they are blank
+    int            info_col = 0;
+    int            info_row = 0;
 };
 
 // A part of the title bar.
@@ -206,6 +209,7 @@ private:
     bool   draw_box_char(uint32_t codepoint, int x0, int y0, int w, uint32_t rgb);
     void   draw_row(const Terminal& term, int cols, float ox, float y);
     void   draw_fallback(const CellView& cell, float x, float y, int face);
+    void   draw_info(const Terminal& term, const OverlayView& overlay, POINT origin);
     void   draw_overlay(const Terminal& term, const OverlayView& overlay, POINT origin, const uint8_t* only_rows);
     void   draw_bar(const BarState& bar, bool focused);
     void   draw_entry(const std::wstring& text, float x, float y, float w, float h, uint32_t rgb);

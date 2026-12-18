@@ -474,6 +474,26 @@ void Renderer::draw_overlay(const Terminal& term, const OverlayView& ov, POINT o
     }
 }
 
+// The line about the picture: text in the colour of the blank cells it is
+// written on. Where the program has written something itself, it stays away.
+void Renderer::draw_info(const Terminal& term, const OverlayView& ov, POINT origin) {
+    const int count = std::min(static_cast<int>(ov.info->size()), term.cols() - ov.info_col);
+    CellView  cell;
+    for (int i = 0; i < count; ++i) {
+        term.get_cell(ov.info_row, ov.info_col + i, cell);
+        if (cell.width != 1 || (cell.chars[0] != 0 && cell.chars[0] != U' ')) return;
+    }
+    for (int i = 0; i < count; ++i) {
+        const wchar_t ch = (*ov.info)[static_cast<size_t>(i)];
+        if (ch == L' ') continue;
+        term.get_cell(ov.info_row, ov.info_col + i, cell);
+        cell.chars[0] = ch;
+        cell.chars[1] = 0;
+        draw_fallback(cell, static_cast<float>(origin.x + (ov.info_col + i) * cell_w_),
+                      static_cast<float>(origin.y + ov.info_row * cell_h_), 0);
+    }
+}
+
 void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
     if (!ensure_target()) return;
     const bool               focused = frame.focused;
@@ -571,7 +591,10 @@ void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
     draw_scrollbar(term, frame);
 
     if (overlay && overlay->bgra && overlay->mask && overlay->width > 0 && overlay->height > 0)
-        draw_overlay(term, *overlay, origin, only_rows);
+        {
+            draw_overlay(term, *overlay, origin, only_rows);
+            if (overlay->info && (!only_rows || only_rows[overlay->info_row])) draw_info(term, *overlay, origin);
+        }
     else
         overlay_bitmap_.Reset(); // nothing to show: give the pixels back
 

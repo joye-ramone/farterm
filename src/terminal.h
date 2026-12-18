@@ -44,7 +44,7 @@ inline constexpr int kBackWhite = 1;
 inline constexpr int kBackSquares = 2; // grey and white squares, as picture editors have them
 
 // A word about the picture that is shown: look closer, move over it, what is behind it.
-enum class ViewOp { None, Zoom, Fit, RealSize, Pan, Back, Leave };
+enum class ViewOp { None, Zoom, Fit, RealSize, Pan, Back, Leave, Ahead, Info };
 
 struct ImageCommand {
     bool         clear = true;
@@ -54,7 +54,7 @@ struct ImageCommand {
     int          rows = 0;
     std::wstring path;
 
-    ViewOp view = ViewOp::None; // not None: nothing above counts
+    ViewOp view = ViewOp::None; // not None: nothing above counts, but for the path of Ahead
     int    steps = 0;           // Zoom: steps closer, or back if negative...
     int    at_col = -1;         // ...about this cell of the grid; -1: about the middle of the picture's box
     int    at_row = -1;
@@ -62,6 +62,8 @@ struct ImageCommand {
     int    dy = 0;
     bool   next = false;        // Leave: another picture is on its way
     int    back = 0;            // Back: what is behind the picture (kBack...)
+    int    info_col = -1;       // Info: the cell a line about the picture starts at; -1: no such line
+    int    info_row = -1;
 };
 
 // What the configuration can change about a terminal.

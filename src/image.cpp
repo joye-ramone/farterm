@@ -1,6 +1,7 @@
 #include "image.h"
 
 #include "dds.h"
+#include "upright.h"
 
 #include <objbase.h>
 #include <wincodec.h>
@@ -30,6 +31,7 @@ struct Job {
     std::wstring path;
     int          max_width = 0;
     int          max_height = 0;
+    FileStamp    known;
 };
 
 // Where the open file really is. The check of the name before opening sees only
@@ -112,11 +114,86 @@ std::unique_ptr<uint8_t[]> read_all(HANDLE file, size_t& size) {
     return data;
 }
 
+FileStamp stamp_of(HANDLE file) {
+    FILETIME      written{};
+    LARGE_INTEGER size{};
+    if (!GetFileTime(file, nullptr, nullptr, &written) || !GetFileSizeEx(file, &size)) return {};
+    return {static_cast<uint64_t>(written.dwHighDateTime) << 32 | written.dwLowDateTime, static_cast<uint64_t>(size.QuadPart)};
+}
+
+// Which way up the photo is, as its file says; 1 if it says nothing. Windows'
+// decoders hand over the pixels as they are stored and leave this to us. (The
+// one for HEIF turns the picture itself, and then says 1.)
+int orientation_of(IWICBitmapFrameDecode* frame) {
+    ComPtr<IWICMetadataQueryReader> metadata;
+    if (FAILED(frame->GetMetadataQueryReader(&metadata))) return 1;
+    PROPVARIANT value;
+    PropVariantInit(&value);
+    int orientation = 1;
+    if (SUCCEEDED(metadata->GetMetadataByName(L"System.Photo.Orientation", &value)) && value.vt == VT_UI2)
+        orientation = value.uiVal;
+    PropVariantClear(&value);
+    return orientation >= 1 && orientation <= 8 ? orientation : 1;
+}
+
+// What the file is, in words.
+void describe(IWICImagingFactory* factory, IWICBitmapDecoder* decoder, IWICBitmapFrameDecode* frame, const std::wstring& path,
+              DecodedImage& out) {
+    GUID container{};
+    decoder->GetContainerFormat(&container);
+    const struct {
+        const GUID&    id;
+        const wchar_t* name;
+        const wchar_t* frames; // what it has several of, if it has
+    } known[] = {
+        {GUID_ContainerFormatPng, L"PNG", L" frames"},   {GUID_ContainerFormatJpeg, L"JPEG", L" pictures"},
+        {GUID_ContainerFormatBmp, L"BMP", L" pictures"}, {GUID_ContainerFormatGif, L"GIF", L" frames"},
+        {GUID_ContainerFormatTiff, L"TIFF", L" pages"},  {GUID_ContainerFormatIco, L"ICO", L" sizes"},
+        {GUID_ContainerFormatWmp, L"JPEG XR", L" pictures"}, {GUID_ContainerFormatWebp, L"WebP", L" frames"},
+        {GUID_ContainerFormatHeif, L"HEIF", L" pictures"},
+    };
+    const wchar_t* frames = L" pictures";
+    for (const auto& k : known)
+        if (container == k.id) {
+            out.format = k.name;
+            frames = k.frames;
+        }
+    if (path.size() > 5 && _wcsicmp(path.c_str() + path.size() - 5, L".avif") == 0) out.format = L"AVIF"; // HEIF around another codec
+
+    WICPixelFormatGUID           pixels{};
+    ComPtr<IWICComponentInfo>    info;
+    ComPtr<IWICPixelFormatInfo2> format;
+    UINT                         bits = 0;
+    if (SUCCEEDED(frame->GetPixelFormat(&pixels)) && SUCCEEDED(factory->CreateComponentInfo(pixels, &info)) &&
+        SUCCEEDED(info.As(&format)) && SUCCEEDED(format->GetBitsPerPixel(&bits)) && bits > 0) {
+        UINT                               channels = 0;
+        BOOL                               alpha = FALSE;
+        WICPixelFormatNumericRepresentation numbers = WICPixelFormatNumericRepresentationUnspecified;
+        format->GetChannelCount(&channels);
+        format->SupportsTransparency(&alpha);
+        format->GetNumericRepresentation(&numbers);
+        out.details = std::to_wstring(bits) + L"-bit";
+        if (numbers == WICPixelFormatNumericRepresentationIndexed) out.details += L" palette";
+        else if (channels == 1) out.details += L" grey";
+        if (numbers == WICPixelFormatNumericRepresentationFloat) out.details += L" float";
+        if (alpha) out.details += L" with alpha";
+    }
+    UINT count = 0;
+    if (SUCCEEDED(decoder->GetFrameCount(&count)) && count > 1)
+        out.details += (out.details.empty() ? L"" : L", ") + std::to_wstring(count) + frames;
+}
+
 bool decode(const Job& job, DecodedImage& out) {
     const HANDLE file = open_ordinary_file(job.path);
     if (file == INVALID_HANDLE_VALUE) return false;
     const auto close_file = [file](void*) { CloseHandle(file); };
     const std::unique_ptr<void, decltype(close_file)> file_guard(file, close_file);
+
+    out.stamp = stamp_of(file);
+    if (job.known.written != 0 && job.known == out.stamp) {
+        out.unchanged = true;
+        return true;
+    }
 
     ComPtr<IWICImagingFactory> factory;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
@@ -128,6 +205,7 @@ bool decode(const Job& job, DecodedImage& out) {
     DdsPicture               dds;
     UINT                     w = 0;
     UINT                     h = 0;
+    int                      orientation = 1;
     if (is_dds_name(job.path)) {
         size_t                           size = 0;
         const std::unique_ptr<uint8_t[]> data = read_all(file, size);
@@ -137,6 +215,8 @@ bool decode(const Job& job, DecodedImage& out) {
         h = static_cast<UINT>(dds.height);
         out.full_width = dds.full_width;
         out.full_height = dds.full_height;
+        out.format = std::move(dds.format);
+        out.details = std::move(dds.details);
     } else {
         ComPtr<IWICBitmapDecoder> decoder;
         if (FAILED(factory->CreateDecoderFromFileHandle(reinterpret_cast<ULONG_PTR>(file), nullptr,
@@ -159,11 +239,15 @@ bool decode(const Job& job, DecodedImage& out) {
         picture = converter;
         out.full_width = static_cast<int>(w);
         out.full_height = static_cast<int>(h);
+        orientation = orientation_of(frame.Get());
+        describe(factory.Get(), decoder.Get(), frame.Get(), job.path, out);
     }
 
-    // The size to hand over: the file's own, made to fit the box.
-    const double scale = std::min({1.0, static_cast<double>(job.max_width) / out.full_width,
-                                   static_cast<double>(job.max_height) / out.full_height});
+    // The size to hand over: the file's own, made to fit the box - which lies
+    // on its side for a photo that does, as it is turned last.
+    const bool   sideways = is_sideways(orientation);
+    const double scale = std::min({1.0, static_cast<double>(sideways ? job.max_height : job.max_width) / out.full_width,
+                                   static_cast<double>(sideways ? job.max_width : job.max_height) / out.full_height});
     const UINT nw = scale < 1.0 ? std::max<UINT>(1, static_cast<UINT>(std::lround(out.full_width * scale))) : w;
     const UINT nh = scale < 1.0 ? std::max<UINT>(1, static_cast<UINT>(std::lround(out.full_height * scale))) : h;
 
@@ -196,13 +280,19 @@ bool decode(const Job& job, DecodedImage& out) {
     out.width = static_cast<int>(w);
     out.height = static_cast<int>(h);
     out.bgra.resize(static_cast<size_t>(w) * h * 4);
-    return SUCCEEDED(source->CopyPixels(nullptr, w * 4, static_cast<UINT>(out.bgra.size()), out.bgra.data()));
+    if (FAILED(source->CopyPixels(nullptr, w * 4, static_cast<UINT>(out.bgra.size()), out.bgra.data()))) return false;
+    turn_upright(out.bgra, out.width, out.height, orientation);
+    if (sideways) std::swap(out.full_width, out.full_height);
+    return true;
 }
 
 void CALLBACK decode_callback(PTP_CALLBACK_INSTANCE, void* context) {
     const std::unique_ptr<Job> job(static_cast<Job*>(context));
     auto*                      result = new DecodedImage;
     result->id = job->id;
+    result->path = job->path;
+    result->max_width = job->max_width;
+    result->max_height = job->max_height;
 
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     result->ok = decode(*job, *result); // every COM pointer is released before CoUninitialize
@@ -229,9 +319,10 @@ bool is_allowed_image_path(const std::wstring& path) {
     return type != DRIVE_UNKNOWN && type != DRIVE_NO_ROOT_DIR;
 }
 
-bool decode_image_async(HWND hwnd, UINT msg, uint64_t id, const std::wstring& path, int max_width, int max_height) {
+bool decode_image_async(HWND hwnd, UINT msg, uint64_t id, const std::wstring& path, int max_width, int max_height,
+                        const FileStamp& known) {
     if (max_width <= 0 || max_height <= 0) return false;
-    auto* job = new Job{hwnd, msg, id, path, max_width, max_height};
+    auto* job = new Job{hwnd, msg, id, path, max_width, max_height, known};
     if (!TrySubmitThreadpoolCallback(decode_callback, job, nullptr)) {
         delete job;
         return false;
