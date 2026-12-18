@@ -15,8 +15,14 @@
 // A program showing a window there is learned from the system's own news of
 // windows being shown (the console window is another process's, so nothing
 // else tells farterm); from then on a timer follows the program's window
-// until it is gone. The same news says when the keyboard was given to the
-// console window itself, and farterm takes it back.
+// until it is gone.
+//
+// A window taken in shares farterm's keyboard input from then on (the system
+// joins the two threads' input), and the keyboard focus can end up with the
+// console window, or with no window at all - at the moment it is taken in, or
+// when a program gives the keyboard "back to the console". The focus is
+// farterm's whenever farterm's window is the one in front: keep_keyboard()
+// sees to it, and is called wherever the focus may have gone.
 
 #include "app.h"
 
@@ -93,8 +99,7 @@ void CALLBACK window_event(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG object, L
     if (event == EVENT_OBJECT_FOCUS) {
         // A program that gives the keyboard "back to the console" gives it to
         // the console window, which has no use for it: it is farterm's.
-        for (const auto& tab : g_app->tabs)
-            if (tab->console == hwnd) SetFocus(g_app->hwnd);
+        keep_keyboard(*g_app);
         return;
     }
     if (event != EVENT_OBJECT_SHOW) return;
@@ -145,10 +150,26 @@ void place_console_windows(App& app) {
     }
 }
 
+// The keyboard focus is farterm's while its window is the one in front. A
+// window a program put on a console window may have it; the console window
+// itself, or no window, may not.
+void keep_keyboard(App& app) {
+    if (GetForegroundWindow() != app.hwnd || IsIconic(app.hwnd)) return;
+    const HWND focus = GetFocus();
+    if (focus == app.hwnd) return;
+    if (focus) {
+        bool console = false;
+        for (const auto& tab : app.tabs) console = console || tab->console == focus;
+        if (!console) return;
+    }
+    SetFocus(app.hwnd);
+}
+
 // A new tab's console window, once the console host has made it.
 void adopt_console_windows(App& app) {
-    bool waiting = false;
-    bool adopted = false;
+    bool       waiting = false;
+    bool       adopted = false;
+    const bool in_front = GetForegroundWindow() == app.hwnd;
     for (const auto& tab : app.tabs) {
         Session& s = *tab;
         if (s.console || s.console_tries >= kAdoptTries) continue;
@@ -171,6 +192,9 @@ void adopt_console_windows(App& app) {
     }
     if (adopted) {
         place_console_windows(app);
+        // Taking a window in must not cost farterm its place in front, or the keyboard.
+        if (in_front && GetForegroundWindow() != app.hwnd) SetForegroundWindow(app.hwnd);
+        keep_keyboard(app);
         if (!g_app) { // the first one: from now on, listen for windows shown in them
             g_app = &app;
             SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_FOCUS, nullptr, window_event, 0, 0,

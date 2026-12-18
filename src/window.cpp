@@ -513,6 +513,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
 
+    // A click in the window gives it the keyboard, should a console window
+    // taken in (conwin.cpp) have ended up with it.
+    if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_NCLBUTTONDOWN)
+        keep_keyboard(*app);
+
     // A menu or a message is up: the mouse in the window is its own and typing
     // goes nowhere. The window can still be moved, sized, minimized and closed.
     if (app->popup.kind != PopupKind::None) {
@@ -580,6 +585,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case kMsgImageDecoded:
         on_image_decoded(*app, std::unique_ptr<DecodedImage>(reinterpret_cast<DecodedImage*>(lp)));
+        return 0;
+
+    case kMsgKeepKeyboard:
+        keep_keyboard(*app);
         return 0;
 
     case WM_TIMER:
@@ -685,6 +694,9 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KILLFOCUS:
         if (app->tabs.empty()) return 0;
         app->focused = msg == WM_SETFOCUS;
+        // The focus goes with the window's place in front, as a rule. If the
+        // window is still in front once this is over, the focus comes back.
+        if (!app->focused) PostMessageW(hwnd, kMsgKeepKeyboard, 0, 0);
         cur(*app).term.focus(app->focused);
         restart_blink(*app); // without focus the cursor is a steady outline
         invalidate_bar(*app); // ...the bar is gray

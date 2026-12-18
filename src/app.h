@@ -29,6 +29,7 @@
 inline constexpr UINT  kMsgPtyData = WM_APP + 1;      // lParam = session id
 inline constexpr UINT  kMsgChildExit = WM_APP + 2;    // lParam = session id
 inline constexpr UINT  kMsgImageDecoded = WM_APP + 3; // lParam = DecodedImage*
+inline constexpr UINT  kMsgKeepKeyboard = WM_APP + 4; // the focus left the window: is it still the one in front?
 inline constexpr UINT_PTR kSettleTimer = 1;
 inline constexpr UINT_PTR kBlinkTimer = 2;
 inline constexpr UINT_PTR kConsoleAdoptTimer = 3; // a new tab's console window is looked for
@@ -306,6 +307,7 @@ void adopt_console_windows(App& app);
 void place_console_windows(App& app);
 void track_console_children(App& app);
 void release_console_window(Session& s);
+void keep_keyboard(App& app);
 
 // input.cpp - keyboard, mouse, selection and clipboard
 void sel_range(const Selection& s, int& r0, int& c0, int& r1, int& c1);
