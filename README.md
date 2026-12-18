@@ -363,7 +363,27 @@ exactly over the grid of its tab, with nothing of its own to show. A program
 that measures it finds a console window of the size it expects, and what it
 puts there shows over the text. farterm's own drawing stops exactly where such
 a window is, and the keyboard comes back to farterm when the program hands it
-"to the console". This needs no plugin and is not only for Far.
+"to the console" (neither the window's look nor the program in the tab is told
+of such a moment without the keyboard). This needs no plugin and is not only
+for Far.
+
+### Other picture viewers in Far
+
+A viewer that takes over the Quick View panel gets in the way of farterm's
+picture. The `picture.lua` macro script ("Picture View", from the Far forum)
+is one: for every picture it opens a dialog of its own exactly over the panel
+and paints on the console window - which shows nothing under a pseudoconsole,
+in any terminal. While that dialog is up the panels are not Far's top window,
+so farterm's plugin waits. A new picture then does not show until the cursor
+moves once more, and it can end up over a dialog Far opened in the meantime.
+
+farterm sets `FARTERM=1` for the programs it starts, so the macro can stand
+down there and keep working in a classic console window. One line at the top
+of its `VE_READ` handler does it:
+
+```lua
+if win.GetEnv("FARTERM") then return end -- farterm shows the picture itself
+```
 
 ### What Far reports and farterm uses
 

@@ -499,6 +499,18 @@ void press_bar_part(App& app, BarHit part) {
     }
 }
 
+// The window has the keyboard, or has lost it: the program in the tab is told,
+// and the window looks it.
+static void set_focused(App& app, bool focused) {
+    if (app.tabs.empty() || app.focused == focused) return;
+    app.focused = focused;
+    cur(app).term.focus(focused);
+    restart_blink(app);  // without focus the cursor is a steady outline
+    invalidate_bar(app); // ...the bar is gray
+    update_border(app);  // ...and so is the line around the window
+    redraw_if_dirty(app);
+}
+
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_NCCREATE) {
         auto* create = reinterpret_cast<CREATESTRUCTW*>(lp);
@@ -587,8 +599,9 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         on_image_decoded(*app, std::unique_ptr<DecodedImage>(reinterpret_cast<DecodedImage*>(lp)));
         return 0;
 
-    case kMsgKeepKeyboard:
+    case kMsgKeepKeyboard: // the focus left a moment ago: for good, or did it come straight back?
         keep_keyboard(*app);
+        set_focused(*app, GetFocus() == hwnd);
         return 0;
 
     case WM_TIMER:
@@ -691,17 +704,15 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_SETFOCUS:
+        set_focused(*app, true);
+        return 0;
     case WM_KILLFOCUS:
-        if (app->tabs.empty()) return 0;
-        app->focused = msg == WM_SETFOCUS;
-        // The focus goes with the window's place in front, as a rule. If the
-        // window is still in front once this is over, the focus comes back.
-        if (!app->focused) PostMessageW(hwnd, kMsgKeepKeyboard, 0, 0);
-        cur(*app).term.focus(app->focused);
-        restart_blink(*app); // without focus the cursor is a steady outline
-        invalidate_bar(*app); // ...the bar is gray
-        update_border(*app);  // ...and so is the line around the window
-        redraw_if_dirty(*app);
+        // Not acted on at once. A program that hands the keyboard "to the
+        // console window" (conwin.cpp) takes the focus for a moment and
+        // farterm takes it straight back: neither the look of the window nor
+        // the program in the tab should learn of that. Whether the focus is
+        // gone is looked at once this message is done with.
+        PostMessageW(hwnd, kMsgKeepKeyboard, 0, 0);
         return 0;
 
     // Every key goes to the application, apart from the few on_key keeps.
