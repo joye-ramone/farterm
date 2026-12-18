@@ -21,6 +21,7 @@
 //                                      before, Shift+Enter or Shift+F3 to the one after, Esc ends
 //   Ctrl+Shift+C / Ctrl+Shift+V        copy the selection / paste
 //   Shift+PgUp / Shift+PgDn            page through history (outside full-screen programs)
+//   PgUp / PgDn                        the same in Far with its panels off
 // While text is selected: Enter, Ctrl+C or Ctrl+Ins copy it, Esc drops it.
 //
 // The window has no Win32 caption. Its place is taken by a bar farterm draws:

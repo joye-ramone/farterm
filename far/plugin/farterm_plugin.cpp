@@ -27,7 +27,7 @@
 //     OSC 9999 ; scroll ; 1 ST    the panels are off: the screen is the end of the output
 //
 // With 0 the terminal shows no history and no scrollbar; with 1 the wheel and
-// Shift+PgUp scroll the history instead of going to Far. The same word tells
+// PgUp/PgDn scroll the history instead of going to Far. The same word tells
 // the terminal when the output is on the screen again: Far writes it back in
 // the console's sixteen colours, and the terminal then gives it its own.
 //

@@ -280,17 +280,24 @@ void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp) {
     // Shift+PgUp/PgDn page through history, and only while the application is
     // not full-screen (no mouse reporting, no alternate screen). Far enables
     // mouse input, so it receives these keys too - unless its plugin said the
-    // panels are off and the history continues the screen.
-    if (down && (vk == VK_PRIOR || vk == VK_NEXT) && shift && !ctrl && !alt && !s.term.history_hidden() &&
-        (!s.term.mouse_reporting() || s.term.scrolls_history())) {
-        const int page = std::max(1, s.term.rows() - 1);
-        s.term.scroll_lines(vk == VK_PRIOR ? page : -page);
-        redraw_if_dirty(app);
-        return;
+    // panels are off and the history continues the screen. Then the keys page
+    // without Shift as well: Far has no use for them with no panel to move in.
+    // PgDn at the end of the output is still Far's.
+    if (down && (vk == VK_PRIOR || vk == VK_NEXT) && !ctrl && !alt && !s.term.history_hidden()) {
+        const bool far_output = s.term.scrolls_history();
+        const bool plain = far_output && !shift && (vk == VK_PRIOR || s.term.scroll_offset() > 0);
+        if (plain || (shift && (far_output || !s.term.mouse_reporting()))) {
+            const int page = std::max(1, s.term.rows() - 1);
+            app.swallow_up_vk = vk;
+            s.term.scroll_lines(vk == VK_PRIOR ? page : -page);
+            redraw_if_dirty(app);
+            return;
+        }
     }
 
     wchar_t ch;
     if (down) {
+        if (app.swallow_up_vk == vk) app.swallow_up_vk = 0; // a held PgDn reached the end: this one and its release are the application's
         ch = count > 0 ? chars[0] : L'\0';
         app.key_char[slot] = ch;
     } else {

@@ -427,6 +427,35 @@ $tests['far: history hides under the panels and scrolls with them off'] = {
     if ($four -match 'abcdefgh' -or $four -notmatch 'a_picture') { return "with the panels up again the window shows: [$($four.Substring(0, [Math]::Min(200, $four.Length)))]" }
 }
 
+# Needs the plugin: with the panels off Far has no use for PgUp and PgDn, and they page the history.
+$tests['far: PgUp and PgDn page the history with the panels off'] = {
+    $farCmd = New-FarSetup
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
+    $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
+    # pages.txt: its orange lines are more than a window and less than two above the end.
+    $t = '{CLIENT:1089:595}{SLEEP:1500}type ' + "$WorkDir\pages.txt" + '{ENTER}{SLEEP:2000}' +
+         '{CTRL:79}{SLEEP:1000}{SHOT:1}' +                          # panels off: the end of the output
+         '{VK:33}{SLEEP:400}{SHOT:2}' +                             # PgUp: a page back, the orange lines
+         '{VK:33}{SLEEP:400}{SHOT:3}' +                             # ...and one more, past them
+         '{VK:34}{SLEEP:400}{SHOT:4}' +                             # PgDn: the orange lines again
+         '{VK:34}{SLEEP:400}{SHOT:5}{VK:34}{SLEEP:400}{SHOT:6}' +   # the end, and PgDn at the end changes nothing
+         '{VK:33}{SLEEP:400}{CTRL:79}{SLEEP:1000}{SHOT:7}' +        # from a page back, the panels: another key is Far's
+         '{VK:34}{SLEEP:600}{SHOT:8}' +                             # with the panels up PgDn is Far's too
+         '{F10}{SLEEP:600}{ENTER}{SLEEP:1500}'
+    $r = Invoke-Drive 'farpage' $ini $t -StartWaitMs 3000 -StartTitle '} - Far'
+    $script:last = $r
+    $n = 1..8 | ForEach-Object { Get-OrangeCount "$WorkDir\farpage_s$_.png" }
+    $seen = "orange pixels: $($n -join ', '); see $WorkDir\farpage_s*.png"
+    if ($n[0] -gt 50) { return "the orange lines should be above the window at the end of the output; $seen" }
+    if ($n[1] -lt 1500) { return "PgUp did not page back to the orange lines; $seen" }
+    if ($n[2] -gt 50) { return "a second PgUp did not page past the orange lines; $seen" }
+    if ($n[3] -lt 1500) { return "PgDn did not page forward to the orange lines; $seen" }
+    if ($n[4] -gt 50 -or $n[5] -gt 50) { return "PgDn did not come to the end of the output; $seen" }
+    if ($n[6] -gt 50) { return "Ctrl+O from a page back should bring the panels; $seen" }
+    $moved = & "$PSScriptRoot\imgdiff.ps1" -A "$WorkDir\farpage_s7.png" -B "$WorkDir\farpage_s8.png"
+    if ("$moved" -notmatch '(\d+) pixels differ' -or [int]$Matches[1] -lt 2000) { return "with the panels up PgDn should move the panel's cursor: $moved" }
+}
+
 # Far reads the output back from the console, which gives it sixteen colours, and
 # writes that when the panels go: the terminal has to give the text its colours again.
 $tests['far: output keeps its colours when the panels come and go'] = {
@@ -462,6 +491,8 @@ Write-File 'alt.cmd' "@echo off`r`necho $esc[?1049h$esc[HALTSCREEN-TEXT`r`nset /
 Write-File 'keys.ps1' ("`$e = [char]27; [Console]::Write(`"`$e[?1049h`$e[HKEYS:`")`r`n" +   # a full-screen program that names the keys it gets
     "while (`$true) { `$k = [Console]::ReadKey(`$true); if (`$k.Key -eq 'Enter') { break }; [Console]::Write(' ' + `$k.Key) }`r`n[Console]::Write(`"`$e[?1049l`")`r`n")
 Write-File 'rgb.txt' ((1..4 | ForEach-Object { "$esc[48;2;255;128;0m$esc[38;2;0;0;0m  ORANGE LINE $_ $(' ' * 50)$esc[m" }) -join "`r`n")
+Write-File 'pages.txt' ((@(1..60 | ForEach-Object { "before $_" }) + @(1..4 | ForEach-Object { "$esc[48;2;255;128;0m$esc[38;2;0;0;0m  ORANGE LINE $_ $(' ' * 50)$esc[m" }) +
+    @(1..50 | ForEach-Object { "after $_" })) -join "`r`n")
 Write-File 'unc.cmd' "@echo $esc]9;9;\\localhost\c`$$esc\`r`n"
 Write-File 'uri.cmd' "@echo $esc]7;file://somehost/C:/Windows/Fonts$esc\`r`n"
 

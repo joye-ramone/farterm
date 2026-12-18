@@ -176,6 +176,7 @@ Every key goes to the program in the tab, except these:
 | `Ctrl+Shift+F` | search: type the text; `Enter` or `F3` goes to the match before, `Shift+Enter` or `Shift+F3` to the one after, `Esc` ends |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | copy the selection / paste |
 | `Shift+PgUp` / `Shift+PgDn` | page through history (not in full-screen programs; in Far, with the panels off) |
+| `PgUp` / `PgDn` | the same in Far with the panels off, where Far has no use for them (`PgDn` at the end of the output still goes to Far) |
 | `Ctrl`+wheel | zoom |
 | `Alt+Shift+Enter` | full screen and back: the whole screen, no frame, no bar (a search text or a tab's name is typed in a small box at the top right) |
 
@@ -303,8 +304,9 @@ Far goes into farterm's history like any other. With the plugin installed:
   screen. No history is shown, there is no scrollbar thumb, and the wheel and
   `Shift+PgUp` go to Far.
 - **Panels off** (`Ctrl+O`): the screen is the end of the output and the
-  history continues it. The scrollbar is back, and the wheel and
-  `Shift+PgUp` / `Shift+PgDn` scroll the history. Any key returns to the end.
+  history continues it. The scrollbar is back, and the wheel, `PgUp` / `PgDn`
+  and `Shift+PgUp` / `Shift+PgDn` scroll the history. Any other key returns to
+  the end and goes to Far, and so does `PgDn` once the end is reached.
 
 The plugin tells the terminal which of the two it is, after every key or click:
 

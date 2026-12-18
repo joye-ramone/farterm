@@ -157,7 +157,7 @@ public:
     // outlive the program.
     // The history is not shown, scrolled to or searched.
     bool history_hidden() const { return alt_screen_ || (mouse_reporting() && scroll_hint_ == 0); }
-    // The wheel and Shift+PgUp are the history's although the program takes the mouse.
+    // The wheel and PgUp/PgDn are the history's although the program takes the mouse.
     bool scrolls_history() const { return !alt_screen_ && mouse_reporting() && scroll_hint_ == 1; }
     // While the history is scrolled that way, this many cells at the right end
     // of the program's top row stay in the corner of the window instead of
