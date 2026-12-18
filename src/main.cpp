@@ -124,6 +124,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     // Lets programs know image requests will be understood (the Far plugin checks it).
     SetEnvironmentVariableW(L"FARTERM", L"1");
     if (!app.cfg.far_view) SetEnvironmentVariableW(L"FARTERM_VIEW", L"0"); // F3 on a picture stays Far's
+    SetEnvironmentVariableW(L"FARTERM_VIEW_PAUSE", std::to_wstring(app.cfg.far_view_pause).c_str());
 
     if (app.cfg.cursor_blink) {
         const UINT system_rate = GetCaretBlinkTime(); // INFINITE = the user turned blinking off

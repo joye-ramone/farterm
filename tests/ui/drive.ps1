@@ -19,6 +19,7 @@
 #   {CLIPOUT:n}   print the clipboard's text as "clip<n>: [...]"       (needs -UseClipboard)
 #   {HIT:x:y} {STATE:n} {ICON:n} {CLOSE} {NCMOVE:ht} {NCDOWN:ht} {NCUP:ht} {NCDBL:ht:x:y}
 #   {VK:n}        a plain key, by virtual-key number
+#   {KEYDOWN:n} {REPEAT:n:times:ms} {KEYUP:n}   a key held down: pressed, repeating every so many ms, let go
 #   {RCLICKPLUS}  right-click the "+" of the title bar, wherever it is: its menu opens
 #   {MENUITEM:n}  click entry n (from 0) of the menu {RCLICKPLUS} opened
 #   {WINDOWS:n}   print the visible windows of the program as "windows<n>: <count> <classes>"
@@ -99,6 +100,10 @@ public static class W {
     System.Threading.Thread.Sleep(15);
     PostMessageW(h, 0x101, (IntPtr)vk, (IntPtr)up);
     System.Threading.Thread.Sleep(15);
+  }
+  public static void KeyEdge(IntPtr h, uint vk, bool down, bool again) {
+    long lp = 1 | ((long)MapVirtualKeyW(vk, 0) << 16) | (again || !down ? (1L << 30) : 0) | (down ? 0 : (1L << 31));
+    PostMessageW(h, down ? 0x100u : 0x101u, (IntPtr)vk, (IntPtr)lp);
   }
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
@@ -268,6 +273,9 @@ try {
             elseif ($name -eq 'CLIPOUT') { Start-Sleep -Milliseconds 150; "clip$($arg): [" + ([System.Windows.Forms.Clipboard]::GetText() -replace "`r`n", '<CRLF>') + "]" }
             elseif ($name -eq 'CLIPSET') { [System.Windows.Forms.Clipboard]::SetText([IO.File]::ReadAllText(($Out -replace '\.png$', "_set$arg.txt"))); Start-Sleep -Milliseconds 100 }
             elseif ($name -eq 'HIT') { "hit($arg,$arg2) = " + [W]::SendMessageW($h, 0x84, [IntPtr]::Zero, [IntPtr][W]::ScreenLParam($h, [int]$arg, [int]$arg2)) }
+            elseif ($name -eq 'KEYDOWN') { [W]::KeyEdge($h, [uint32]$arg, $true, $false) }
+            elseif ($name -eq 'KEYUP') { [W]::KeyEdge($h, [uint32]$arg, $false, $true) }
+            elseif ($name -eq 'REPEAT') { for ($q = 0; $q -lt [int]$arg2; $q++) { [W]::KeyEdge($h, [uint32]$arg, $true, $true); Start-Sleep -Milliseconds ([int]$arg3) } }
             elseif ($name -eq 'VK') { [W]::Key($h, [uint32]$arg, $false) }
             elseif ($name -eq 'WINDOWS') { "windows$($arg): " + [W]::Windows([uint32]$p.Id) }
             elseif ($name -eq 'RCLICKPLUS') {

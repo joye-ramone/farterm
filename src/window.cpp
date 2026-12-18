@@ -287,6 +287,13 @@ static void on_paint(App& app) {
     BeginPaint(app.hwnd, &ps);
 
     Session&  s = cur(app);
+    // A picture that is leaving holds the window as it is (Overlay in app.h):
+    // what would be painted now is painted when it lets go.
+    if (s.overlay.active && s.overlay.held && app.popup.kind == PopupKind::None) {
+        DeleteObject(region);
+        EndPaint(app.hwnd, &ps);
+        return;
+    }
     const int cols = s.term.cols();
     const int rows = s.term.rows();
     // A menu or a message over the grid is only drawn by a full frame.
@@ -607,7 +614,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == kSettleTimer) {
             bool waiting = false;
-            for (const auto& s : app->tabs) waiting = settle_overlay(*s) || waiting;
+            for (const auto& s : app->tabs) waiting = settle_overlay(*app, *s) || waiting;
             if (!waiting) KillTimer(hwnd, kSettleTimer);
         } else if (wp == kBlinkTimer) {
             app->blink_on = !app->blink_on;

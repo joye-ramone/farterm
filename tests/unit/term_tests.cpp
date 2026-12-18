@@ -628,6 +628,35 @@ void test_picture_view_words() {
     CHECK(cmd.clear && cmd.view == ViewOp::None);
     CHECK(!x.t.take_image_command(cmd));
 
+    // What is behind the picture follows it; a new picture starts without.
+    x.feed("\x1b]9999;img;0;1;80;24;C:\\c.png" ST "\x1b]9999;back;2" ST "\x1b]9999;back;0" ST "\x1b]9999;back;1" ST);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK_EQ(cmd.path, std::wstring(L"C:\\c.png"));
+    for (const int want : {kBackSquares, kBackCells, kBackWhite}) {
+        CHECK(x.t.take_image_command(cmd));
+        CHECK(cmd.view == ViewOp::Back && !cmd.clear);
+        CHECK_EQ(cmd.back, want);
+    }
+    CHECK(!x.t.take_image_command(cmd));
+    x.feed("\x1b]9999;back;" ST "\x1b]9999;back;3" ST "\x1b]9999;back;-1" ST "\x1b]9999;back;1;1" ST "\x1b]9999;back;01" ST
+           "\x1b]9999;back" ST "\x1b]9999;backs;1" ST);
+    CHECK(!x.t.take_image_command(cmd));
+
+    // "leave" is a word about the picture too; a new picture after it stands.
+    x.feed("\x1b]9999;leave" ST "\x1b]9999;leave;1" ST "\x1b]9999;leaves" ST);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.view == ViewOp::Leave && !cmd.clear && !cmd.next);
+    CHECK(!x.t.take_image_command(cmd));
+    x.feed("\x1b]9999;leave;next" ST "\x1b]9999;leave;nex" ST "\x1b]9999;leave;" ST);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.view == ViewOp::Leave && cmd.next);
+    CHECK(!x.t.take_image_command(cmd));
+    x.feed("\x1b]9999;leave" ST "\x1b]9999;img;0;1;80;24;C:\\d.png" ST);
+    CHECK(x.t.take_image_command(cmd));
+    CHECK(cmd.view == ViewOp::None);
+    CHECK_EQ(cmd.path, std::wstring(L"C:\\d.png"));
+    CHECK(!x.t.take_image_command(cmd));
+
     // Words that make no sense are dropped.
     x.feed("\x1b]9999;zoom;" ST "\x1b]9999;zoom;closer" ST "\x1b]9999;zoom;in;5" ST "\x1b]9999;zoom;in;-1;2" ST
            "\x1b]9999;zoom;fit;1;1" ST "\x1b]9999;zoom;in;1;2;3" ST "\x1b]9999;pan;1" ST "\x1b]9999;pan;1;x" ST

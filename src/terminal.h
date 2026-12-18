@@ -26,13 +26,25 @@ enum class CursorShape { Block, Underline, Bar };
 // An image overlay request from the application:
 //   OSC 9999 ; img ; col ; row ; cols ; rows ; path ST   show `path` in that cell rectangle
 //   OSC 9999 ; clr ST                                    remove the image
+//   OSC 9999 ; back ; N ST                               what shows where the image is transparent:
+//                                                        0 the cells under it, 1 white, 2 grey and white squares;
+//                                                        it is about the image named last, and ends with it
+//   OSC 9999 ; leave ST                                  the image goes once the screen has come to rest; until
+//                                                        then the window stays as it is, whatever is drawn
+//   OSC 9999 ; leave ; next ST                           the same, but another image is on its way: rest is not
+//                                                        waited for, only that image (or "clr", or "leave")
 // Coordinates are zero-based cells of the visible screen. The path is not
 // validated here; the caller decides whether it may be opened.
 // What a program says about a long job it is doing (OSC 9;4).
 enum class ProgressState { None, Normal, Error, Indeterminate, Paused };
 
-// A word about the picture that is shown: look closer, move over it.
-enum class ViewOp { None, Zoom, Fit, RealSize, Pan };
+// What shows where a picture is transparent.
+inline constexpr int kBackCells = 0;   // the cells under it: a panel's colour, the black of the full view
+inline constexpr int kBackWhite = 1;
+inline constexpr int kBackSquares = 2; // grey and white squares, as picture editors have them
+
+// A word about the picture that is shown: look closer, move over it, what is behind it.
+enum class ViewOp { None, Zoom, Fit, RealSize, Pan, Back, Leave };
 
 struct ImageCommand {
     bool         clear = true;
@@ -48,6 +60,8 @@ struct ImageCommand {
     int    at_row = -1;
     int    dx = 0;              // Pan: cells to the right and down
     int    dy = 0;
+    bool   next = false;        // Leave: another picture is on its way
+    int    back = 0;            // Back: what is behind the picture (kBack...)
 };
 
 // What the configuration can change about a terminal.

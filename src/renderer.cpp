@@ -391,6 +391,31 @@ void Renderer::draw_overlay(const Terminal& term, const OverlayView& ov, POINT o
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> careful;
     if (img_w < ov.width) target_.As(&careful);
 
+    // What shows where the picture is transparent, if not the cells: white, or
+    // squares the size of a cell's width that start at the picture's corner
+    // and do not grow with it.
+    ID2D1Brush* behind = nullptr;
+    if (ov.back == kBackWhite) {
+        behind = brush_.Get(); // takes its colour where it is used: the brush is everybody's
+    } else if (ov.back == kBackSquares) {
+        if (!squares_) {
+            const uint32_t four[4] = {0xFFFFFFFF, 0xFFCCCCCC, 0xFFCCCCCC, 0xFFFFFFFF};
+            Microsoft::WRL::ComPtr<ID2D1Bitmap> two_by_two;
+            const D2D1_BITMAP_PROPERTIES        props =
+                D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+            if (SUCCEEDED(target_->CreateBitmap(D2D1::SizeU(2, 2), four, 8, props, &two_by_two)))
+                target_->CreateBitmapBrush(two_by_two.Get(),
+                                           D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP,
+                                                                       D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR),
+                                           &squares_);
+        }
+        if (squares_) {
+            const float side = static_cast<float>(std::max(cell_w_, 4));
+            squares_->SetTransform(D2D1::Matrix3x2F::Scale(side, side) * D2D1::Matrix3x2F::Translation(img_x, img_y));
+            behind = squares_.Get();
+        }
+    }
+
     CellView cell;
     for (int r = 0; r < ov.rows; ++r) {
         if (only_rows && !only_rows[ov.row + r]) continue;
@@ -422,6 +447,10 @@ void Renderer::draw_overlay(const Terminal& term, const OverlayView& ov, POINT o
                                                      box_x + static_cast<float>(c * cell_w_),
                                                      y + static_cast<float>(cell_h_)),
                                          D2D1_ANTIALIAS_MODE_ALIASED);
+            if (behind) {
+                if (behind == brush_.Get()) brush_->SetColor(color(0xFFFFFF));
+                target_->FillRectangle(dest, behind);
+            }
             if (careful)
                 careful->DrawBitmap(overlay_bitmap_.Get(), &dest, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
             else
@@ -568,6 +597,7 @@ void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
     if (hr == D2DERR_RECREATE_TARGET) {
         // Device lost (driver update, RDP switch...): rebuild on the next paint.
         overlay_bitmap_.Reset();
+        squares_.Reset();
         brush_.Reset();
         target_.Reset();
         InvalidateRect(hwnd_, nullptr, FALSE);

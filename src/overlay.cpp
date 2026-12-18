@@ -13,6 +13,7 @@ constexpr double kDetailSide = 8192;
 } // namespace
 
 void clear_overlay(App& app, Session& s) {
+    s.overlay.back = kBackCells; // also when it was said of a picture that was refused
     if (!s.overlay.active) return;
     s.overlay = Overlay{};
     if (&s == &cur(app)) invalidate_all(app);
@@ -73,6 +74,8 @@ static void apply_view_op(App& app, Session& s, const ImageCommand& cmd) {
     case ViewOp::Fit: v = PictureView{}; break;
     case ViewOp::RealSize: real_size_view(v, box_w, box_h, pic_w, pic_h); break;
     case ViewOp::Pan: pan_view(v, cmd.dx * cell_w, cmd.dy * cell_h, box_w, box_h, pic_w, pic_h); break;
+    case ViewOp::Back:
+    case ViewOp::Leave:
     case ViewOp::None: return;
     }
     if (v.zoom == ov.view.zoom && v.cx == ov.view.cx && v.cy == ov.view.cy) return;
@@ -90,6 +93,22 @@ static void apply_view_op(App& app, Session& s, const ImageCommand& cmd) {
 }
 
 void apply_image_command(App& app, Session& s, const ImageCommand& cmd) {
+    if (cmd.view == ViewOp::Back) { // follows its picture, which may not be decoded yet
+        if (s.overlay.back == cmd.back) return;
+        s.overlay.back = cmd.back;
+        if (s.overlay.active && &s == &cur(app)) invalidate_all(app);
+        return;
+    }
+    if (cmd.view == ViewOp::Leave) {
+        Overlay& ov = s.overlay;
+        if (!ov.active || (ov.leaving && ov.next_follows == cmd.next)) return;
+        ov.leaving = true;
+        ov.next_follows = cmd.next;
+        ov.held = true;
+        ov.leaving_since = GetTickCount64();
+        SetTimer(app.hwnd, kSettleTimer, kSettleTickMs, nullptr);
+        return;
+    }
     if (cmd.view != ViewOp::None) {
         apply_view_op(app, s, cmd);
         return;
@@ -111,14 +130,17 @@ void apply_image_command(App& app, Session& s, const ImageCommand& cmd) {
 
     ov.active = true;
     ov.id = ++app.next_image_id;
+    if (!same_place) ov.place_since = ov.id;
     ov.col = cmd.col;
     ov.row = cmd.row;
     ov.cols = cols;
     ov.rows = rows;
     ov.path = cmd.path;
     ov.view = PictureView{}; // a new picture is seen whole
+    ov.back = kBackCells;    // and on the cells, unless its "back" follows (taken before anything is painted)
     ov.detail = false;
     ov.pinned = false;
+    ov.leaving = false; // if it was held, it stays so until this picture is pinned
     ov.requested_at = GetTickCount64();
     SetTimer(app.hwnd, kSettleTimer, kSettleTickMs, nullptr);
     request_decode(app, s);
@@ -164,11 +186,20 @@ static bool is_shadowed(const CellSig& was, const CellSig& now, const uint32_t* 
     return is_half_of(was.fg, now.fg) && is_half_of(was.bg, now.bg);
 }
 
-// Pins the image once the screen has settled. Returns true while still waiting.
-bool settle_overlay(Session& s) {
+// Pins the image once the screen has settled, or takes away one that was told
+// to leave. Returns true while still waiting.
+bool settle_overlay(App& app, Session& s) {
     Overlay& ov = s.overlay;
-    if (!ov.active || ov.pinned) return false;
     const ULONGLONG now = GetTickCount64();
+    if (ov.active && ov.leaving) {
+        const ULONGLONG quiet_since = std::max(ov.leaving_since, s.last_output_at);
+        if (ov.next_follows ? now - ov.leaving_since < kNextMaxMs
+                            : now - quiet_since < kLeaveQuietMs && now - ov.leaving_since < kLeaveMaxMs)
+            return true;
+        clear_overlay(app, s);
+        return false;
+    }
+    if (!ov.active || ov.pinned) return false;
     const ULONGLONG quiet_since = std::max(ov.requested_at, s.last_output_at);
     if (now - quiet_since < kSettleQuietMs && now - ov.requested_at < kSettleMaxMs) return true;
 
@@ -178,6 +209,10 @@ bool settle_overlay(Session& s) {
             ov.under[static_cast<size_t>(r) * static_cast<size_t>(ov.cols) + static_cast<size_t>(c)] =
                 cell_sig(s.term, ov.row + r, ov.col + c);
     ov.pinned = true;
+    if (ov.held) {
+        ov.held = false;
+        if (&s == &cur(app)) invalidate_all(app);
+    }
     return false;
 }
 
@@ -195,13 +230,17 @@ void on_image_decoded(App& app, std::unique_ptr<DecodedImage> result) {
         request_decode(app, s);
     }
     Overlay& ov = s.overlay;
-    if (!ov.active || decoded_for != ov.id) return;
+    if (!ov.active) return;
+    // A picture that has been passed by already is still a step on from the one
+    // on the screen: with a key held down, that is how one sees them go by.
+    const bool passed = decoded_for != ov.id;
+    if (passed && (!result->ok || decoded_for < ov.place_since || decoded_for <= ov.image_for)) return;
     if (!result->ok) {
-        clear_overlay(app, s);
+        if (!ov.leaving) clear_overlay(app, s); // a leaving one goes by itself, when the screen is at rest
         return;
     }
     ov.image = std::move(result);
-    ov.image_for = ov.id;
+    ov.image_for = decoded_for;
     ov.pixels_id = ++app.next_pixels_id;
     if (&s == &cur(app)) invalidate_all(app);
 }
@@ -229,6 +268,7 @@ bool overlay_view(Session& s, OverlayView& view, const uint32_t* palette) {
     view.width = ov.image->width;
     view.height = ov.image->height;
     view.pixels_id = ov.pixels_id;
+    view.back = ov.back;
     // The picture kept on screen while the next one loads is seen whole.
     const bool current = ov.image_for == ov.id && ov.image->full_width > 0 && ov.image->full_height > 0;
     view.full_width = ov.image->full_width > 0 ? ov.image->full_width : ov.image->width;

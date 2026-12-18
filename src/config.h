@@ -24,6 +24,7 @@ struct Config {
     bool            confirm_close = false; // ask before closing a window with several tabs
     std::wstring    command;               // what a tab runs; empty = %COMSPEC%
     bool            far_view = true;       // [far] view: F3 on a picture in Far shows it (the plugin does)
+    int             far_view_pause = 200;  // [far] view_pause: in an archive, how long the keys rest before the picture is taken out, ms
 
     std::vector<TabProfile>   profiles;    // [profiles], in file order
     std::vector<std::wstring> open;        // [tabs] open: profiles opened at start

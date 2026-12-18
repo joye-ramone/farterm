@@ -29,6 +29,7 @@ struct OverlayView {
     int            full_width = 0;   // the picture's own size, which `view` is about
     int            full_height = 0;
     PictureView    view;
+    int            back = 0;         // what shows where the picture is transparent (kBack... in terminal.h)
 };
 
 // A part of the title bar.
@@ -223,6 +224,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush>  brush_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap>           overlay_bitmap_; // belongs to target_
     uint64_t                                      overlay_bitmap_id_ = 0;
+    Microsoft::WRL::ComPtr<ID2D1BitmapBrush>      squares_;        // grey and white squares; belongs to target_
     bool                                          retained_ = false; // target_ holds the previous frame
     bool                                          timed_ = false;
     double                                        last_draw_ms_ = 0.0;

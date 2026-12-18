@@ -168,7 +168,10 @@ void apply(Config& cfg, const std::wstring& section, const std::wstring& name, c
         else if (key == L"command")
             cfg.command = value;
     } else if (section == L"far") {
-        if (key == L"view") parse_bool(value, cfg.far_view);
+        if (key == L"view")
+            parse_bool(value, cfg.far_view);
+        else if (key == L"view_pause")
+            parse_int(value, 0, 2000, cfg.far_view_pause);
     }
 }
 

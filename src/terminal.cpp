@@ -1089,6 +1089,23 @@ void Terminal::parse_image_osc() {
         image_cmds_.assign(1, ImageCommand{});
         return;
     }
+    if (s == "leave" || s == "leave;next") {
+        ImageCommand cmd;
+        cmd.clear = false;
+        cmd.view = ViewOp::Leave;
+        cmd.next = s.size() > 5;
+        if (image_cmds_.size() < kMaxViewWords) image_cmds_.push_back(std::move(cmd));
+        return;
+    }
+    if (s.compare(0, 5, "back;") == 0) { // "back;0", "back;1", "back;2"
+        if (s.size() != 6 || s[5] < '0' || s[5] > '2') return;
+        ImageCommand cmd;
+        cmd.clear = false;
+        cmd.view = ViewOp::Back;
+        cmd.back = s[5] - '0';
+        if (image_cmds_.size() < kMaxViewWords) image_cmds_.push_back(std::move(cmd));
+        return;
+    }
     // "zoom;in", "zoom;out" (each may go on ";col;row": the cell to keep in
     // place), "zoom;fit", "zoom;real", "pan;dx;dy" in cells.
     if (s.compare(0, 5, "zoom;") == 0 || s.compare(0, 4, "pan;") == 0) {

@@ -267,9 +267,9 @@ Not read: ASTC, ETC and PVRTC data in a DDS wrapper, and the Xbox variants.
 ### Pictures on F3
 
 With the plugin, `F3` on a picture in a file panel shows it over the whole
-window instead of opening Far's viewer on it. The top row has the file's name
-and which of the folder's pictures it is (and Far's clock); the rest is the
-picture, the whole of it, never enlarged.
+window instead of opening Far's viewer on it. The top row has the number of the
+picture among the folder's and the file's name (and Far's clock); the rest is
+the picture, the whole of it, never enlarged.
 
 | Key | What it does |
 | --- | --- |
@@ -279,13 +279,34 @@ picture, the whole of it, never enlarged.
 | `/` or `1` | real size: a pixel of the picture is a pixel of the screen |
 | `*` or `0` | the whole picture again |
 | arrows, dragging | move over a picture that is larger than the window |
+| `B` | what shows where the picture is transparent: black, white, grey and white squares |
 | `Esc`, `F3`, `Enter`, `F10` | back to the panels, the cursor on the picture last shown |
 
 Any other file, and `F3` with `Shift`, `Ctrl` or `Alt`, is Far's as before. So
-are files the terminal would not take: those on a network path or inside an
-archive. The pictures are the kinds Windows itself can open (PNG, JPEG, BMP,
-GIF, TIFF, ICO, and WebP, HEIF, AVIF with their codecs installed); of an
-animation or a file of several pages, the first picture is shown.
+are files on a network path. The pictures are the kinds Windows itself can open
+(PNG, JPEG, BMP, GIF, TIFF, ICO, and WebP, HEIF, AVIF with their codecs
+installed) and DDS textures; of an animation or a file of several pages, the
+first picture is shown.
+
+`B` is for pictures with transparent parts, textures above all. The white or
+the squares are behind the picture only, so its edges show as well, and the
+squares keep their size when the picture is looked at closer. The choice stays
+until Far is closed.
+
+**Inside an archive**, or in any other panel whose files are not files on a
+drive, the view works the same, with Far's help: `F3` goes to Far, which has the
+file taken out and opens its viewer on it, and the view opens on that copy
+before the viewer has drawn anything. Closing the view closes the viewer
+behind it, and Far removes the copy. The picture before or after is one more
+round of this - the plugin moves the cursor and presses `F3` through a macro,
+which needs Far's LuaMacro plugin - so a step costs what taking the file out
+costs. While Far changes screens underneath, farterm holds the window as it is,
+and the pictures follow one another without the panels or the viewer between.
+With `PgDn` or `PgUp` held down nothing is taken out: the name and the number at
+the top go over the files as fast as the key repeats, and the picture is shown
+once the key has rested for 200 ms. A single press shows its picture at once.
+The time is `view_pause` under `[far]` in `farterm.ini`, in milliseconds.
+With `Shift`, `Ctrl` or `Alt` held, `F3` is Far's alone here too.
 
 The view is a dialog of Far's that fills the screen and is black; the picture
 is asked for with the same `img` as in the Quick View panel. Keys and the mouse
@@ -296,7 +317,15 @@ OSC 9999 ; zoom ; in ST            closer;  "out": back
 OSC 9999 ; zoom ; in ; col ; row ST   ...with that cell staying in place
 OSC 9999 ; zoom ; fit ST           the whole picture;  "real": pixel for pixel
 OSC 9999 ; pan ; dx ; dy ST        over the picture, in cells to the right and down
+OSC 9999 ; back ; N ST             behind it: 0 the cells, 1 white, 2 grey and white squares
+OSC 9999 ; leave ST                it goes once the screen is at rest; until then the window stays as it is
+OSC 9999 ; leave ; next ST         the same, until the next picture, which is on its way
 ```
+
+`back` is about the picture named last and ends with it. After `leave` nothing
+is painted until output has been quiet for 60 ms, and for half a second at
+most; a new `img` in that time takes the old picture's place. `leave;next` waits
+for that `img`, whatever the output does, for a second at most.
 
 Looked at closer, the picture is decoded again with its own pixels (up to 24
 million of them; a larger one is scaled down to that), and with no more than

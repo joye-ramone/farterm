@@ -37,6 +37,9 @@ inline constexpr UINT_PTR kConsoleChildTimer = 4; // a program has a window of i
 inline constexpr UINT     kSettleTickMs = 20;
 inline constexpr ULONGLONG kSettleQuietMs = 60;  // output must be quiet this long before the image is pinned
 inline constexpr ULONGLONG kSettleMaxMs = 300;   // ...but never wait longer than this
+inline constexpr ULONGLONG kLeaveQuietMs = 60;   // a picture that is leaving goes when output has been quiet this long
+inline constexpr ULONGLONG kLeaveMaxMs = 500;    // ...and no later than this
+inline constexpr ULONGLONG kNextMaxMs = 1000;    // ...or this, when another picture is on its way
 inline constexpr int   kWheelLines = 3;
 inline constexpr float kMinFontPt = 6.0f;
 inline constexpr float kMaxFontPt = 72.0f;
@@ -76,16 +79,28 @@ struct Overlay {
 
     bool                 pinned = false;
     ULONGLONG            requested_at = 0;
+    // Told to leave (OSC 9999;leave): the program is about to change the whole
+    // screen more than once - Far closing its viewer under the picture view, and
+    // maybe opening the next file - and none of that is to be seen. The window
+    // is held as it is (nothing is painted) until the screen is at rest, and
+    // then the picture goes; or, if a new picture is named in the meantime,
+    // until that one's screen is at rest, and it takes the old one's place.
+    bool                 leaving = false;
+    bool                 next_follows = false; // another picture was announced: a quiet moment is not yet rest
+    bool                 held = false;
+    ULONGLONG            leaving_since = 0;
     std::vector<CellSig> under; // cols * rows, valid once pinned
     std::vector<uint8_t> mask;  // scratch for painting
 
     std::unique_ptr<DecodedImage> image; // null until the first decode arrives
     uint64_t                      image_for = 0; // the request (id) it was decoded for: not this one while the next picture loads
+    uint64_t                      place_since = 0; // the first request for these very cells
     uint64_t                      pixels_id = 0;
     int                           decode_cell_w = 0; // cell size the last decode was asked for
     int                           decode_cell_h = 0;
 
     PictureView view;           // how close it is looked at, and where (zoom.h)
+    int         back = kBackCells; // what shows where it is transparent: said after each picture, or it is the cells
     bool        detail = false; // decoded for looking closer: as many of its own pixels as are allowed
 };
 
@@ -346,7 +361,7 @@ void popup_pointer_left(App& app);
 void clear_overlay(App& app, Session& s);
 void request_decode(App& app, Session& s);
 void apply_image_command(App& app, Session& s, const ImageCommand& cmd);
-bool settle_overlay(Session& s);
+bool settle_overlay(App& app, Session& s);
 void on_image_decoded(App& app, std::unique_ptr<DecodedImage> result);
 bool overlay_view(Session& s, OverlayView& view, const uint32_t* palette);
 

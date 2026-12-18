@@ -115,6 +115,20 @@ function New-FarSetup {
     for ($x = 0; $x -lt 400; $x++) { $row[4 * $x] = 0; $row[4 * $x + 1] = 128; $row[4 * $x + 2] = 255; $row[4 * $x + 3] = $(if ($x -lt 200) { 255 } else { 0 }) }
     for ($y = 0; $y -lt 300; $y++) { $out.Write($row) }
     $out.Flush(); [IO.File]::WriteAllBytes("$WorkDir\pictures\c_texture.dds", $dds.ToArray()); $out.Dispose()
+    # The three again, inside an archive: files that are not files on a drive.
+    if (-not (Test-Path "$WorkDir\pictures\d_pictures.zip")) {
+        Compress-Archive -Path "$WorkDir\pictures\a_picture.png", "$WorkDir\pictures\b_wide.png", "$WorkDir\pictures\c_texture.dds" -DestinationPath "$WorkDir\pictures\d_pictures.zip"
+    }
+    # And an archive of forty, each of its own colour: number n has red 6n, green 255 - 6n, blue 200.
+    if (-not (Test-Path "$WorkDir\pictures\e_many.zip")) {
+        New-Item -ItemType Directory -Force "$WorkDir\many" | Out-Null
+        foreach ($i in 1..40) {
+            $bmp = New-Object Drawing.Bitmap 320, 200; $g = [Drawing.Graphics]::FromImage($bmp)
+            $g.Clear([Drawing.Color]::FromArgb(6 * $i, 255 - 6 * $i, 200)); $g.Dispose()
+            $bmp.Save("$WorkDir\many\p$('{0:d2}' -f $i).png", [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+        }
+        Compress-Archive -Path "$WorkDir\many\*.png" -DestinationPath "$WorkDir\pictures\e_many.zip"
+    }
     if ($fresh) {
         # Far's first start with a new profile is slow and loses the keys typed meanwhile: get it over with.
         $ini = New-Ini 'far.ini' @("far = $command") 'far'
@@ -130,6 +144,16 @@ function Get-OrangeCount([string]$Path) {
     $n = 0
     for ($y = 0; $y -lt $bmp.Height; $y += 3) { for ($x = 0; $x -lt $bmp.Width; $x += 3) {
         $c = $bmp.GetPixel($x, $y); if ($c.R -gt 235 -and $c.G -gt 108 -and $c.G -lt 148 -and $c.B -lt 25) { $n++ } } }
+    $bmp.Dispose(); $n
+}
+
+# How many pixels of a photograph are one shade of grey (255 is white), below the bars at the top. Every third pixel each way.
+function Get-ShadeCount([string]$Path, [int]$Shade) {
+    Add-Type -AssemblyName System.Drawing
+    $bmp = New-Object Drawing.Bitmap $Path
+    $n = 0
+    for ($y = 60; $y -lt $bmp.Height; $y += 3) { for ($x = 0; $x -lt $bmp.Width; $x += 3) {
+        $c = $bmp.GetPixel($x, $y); if ([Math]::Abs($c.R - $Shade) -le 2 -and [Math]::Abs($c.G - $Shade) -le 2 -and [Math]::Abs($c.B - $Shade) -le 2) { $n++ } } }
     $bmp.Dispose(); $n
 }
 
@@ -371,6 +395,87 @@ $tests['far: a DDS texture shows, clear where it is transparent'] = {
     $orange = Get-OrangeCount "$WorkDir\fardds_s1.png"
     # Every third pixel each way is counted: the half that is there, 200 x 300, is about 6700; all of it would be twice that.
     if ($orange -lt 5700 -or $orange -gt 7700) { return "the left half of the texture should show and the right half be clear ($orange orange pixels counted, see $WorkDir\fardds_s1.png)" }
+}
+
+# B in the view: what shows where the picture is transparent - black, white, grey and white squares.
+$tests['far: B in the picture view changes what is behind the picture'] = {
+    $farCmd = New-FarSetup
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
+    $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
+    $t = '{CLIENT:1089:595}{SLEEP:1500}{DOWN}{DOWN}{DOWN}{SLEEP:300}{VK:114}{SLEEP:1800}{SHOT:1}' +   # F3 on c_texture.dds: on black
+         '{VK:66}{SLEEP:700}{SHOT:2}{VK:66}{SLEEP:700}{SHOT:3}{VK:66}{SLEEP:700}{SHOT:4}' +           # B: white, squares, black again
+         '{VK:66}{VK:33}{SLEEP:1800}{SHOT:5}{VK:66}{VK:66}' +                                         # white, and PgUp: the picture before keeps it
+         '{ESC}{SLEEP:1200}{F10}{SLEEP:600}{ENTER}{SLEEP:800}'
+    $r = Invoke-Drive 'farback' $ini $t -StartWaitMs 3000 -StartTitle '} - Far'
+    $script:last = $r
+    $orange = 1..5 | ForEach-Object { Get-OrangeCount "$WorkDir\farback_s$_.png" }
+    $white = 1..5 | ForEach-Object { Get-ShadeCount "$WorkDir\farback_s$_.png" 255 }
+    $grey = 1..5 | ForEach-Object { Get-ShadeCount "$WorkDir\farback_s$_.png" 204 }
+    $seen = "orange / white / grey pixels counted in the five photographs: $($orange -join ', ') / $($white -join ', ') / $($grey -join ', ') (see $WorkDir\farback_s*.png)"
+    # Every third pixel each way: each half of the texture, 200 x 300, is about 6700.
+    foreach ($i in 0..3) { if ($orange[$i] -lt 5700 -or $orange[$i] -gt 7700) { return "the half of the texture that is there should show all the time; $seen" } }
+    if ($white[0] -gt 300 -or $grey[0] -gt 300) { return "at first the clear half should be black; $seen" }
+    if ($white[1] -lt 5700 -or $white[1] -gt 7700 -or $grey[1] -gt 300) { return "after B the clear half should be white; $seen" }
+    if ($white[2] -lt 2600 -or $white[2] -gt 4100 -or $grey[2] -lt 2600 -or $grey[2] -gt 4100) { return "after B twice the clear half should be grey and white squares; $seen" }
+    if ($white[3] -gt 300 -or $grey[3] -gt 300) { return "after B three times the clear half should be black again; $seen" }
+    # b_wide.png has no clear parts and is wider than the window: the white is behind the picture only, not above and below it.
+    if ($orange[4] -lt 900 -or $orange[4] -gt 1700 -or $white[4] -gt 300) { return "PgUp should show the picture before, with no white around it; $seen" }
+}
+
+# F3 on a picture inside an archive: Far takes the file out for its viewer, and the view opens on that copy.
+$tests['far: F3 shows a picture that is inside an archive'] = {
+    $farCmd = New-FarSetup
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
+    if (-not (Test-Path (Join-Path (Split-Path $Far) 'Plugins\arclite'))) { return 'SKIP: this Far has no archive plugin (arclite)' }
+    $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
+    $t = '{CLIENT:1089:595}{SLEEP:1500}{DOWN}{DOWN}{DOWN}{DOWN}{CTRL:34}{SLEEP:1500}{DOWN}{SLEEP:300}' +   # into d_pictures.zip, onto a_picture.png
+         '{VK:114}{SLEEP:2000}{SHOT:1}' +                   # F3: the first picture
+         '{VK:34}{SLEEP:2500}{SHOT:2}' +                    # PgDn: Far takes out the second
+         '{VK:35}{SLEEP:2500}{SHOT:3}' +                    # End: and the last, the texture
+         '{ESC}{SLEEP:1500}{SHOT:4}' +                      # Esc: the panels, not Far's viewer
+         '{VK:114}{SLEEP:2000}{SHOT:5}{ESC}{SLEEP:1200}' +  # F3 again: the cursor was left on the texture
+         '{F10}{SLEEP:600}{ENTER}{SLEEP:800}'
+    $r = Invoke-Drive 'fararc' $ini $t -StartWaitMs 3000 -StartTitle '} - Far'
+    $script:last = $r
+    $n = 1..5 | ForEach-Object { Get-OrangeCount "$WorkDir\fararc_s$_.png" }
+    $black = 1..5 | ForEach-Object { Get-ShadeCount "$WorkDir\fararc_s$_.png" 0 }
+    $seen = "orange / black pixels counted in the five photographs: $($n -join ', ') / $($black -join ', ') (see $WorkDir\fararc_s*.png)"
+    if ($n[0] -lt 22000 -or $n[0] -gt 27000) { return "F3 should show the first picture of the archive; $seen" }
+    if ($n[1] -lt 900 -or $n[1] -gt 1700) { return "PgDn should show the second picture of the archive; $seen" }
+    if ($n[2] -lt 5700 -or $n[2] -gt 7700) { return "End should show the last picture of the archive; $seen" }
+    # The view is black around the texture (some 50000 of the pixels counted); the panels, and Far's viewer, are not.
+    if ($n[3] -gt 0 -or $black[3] -gt 20000) { return "after Esc the panels should be back; $seen" }
+    if ($n[4] -lt 5700 -or $n[4] -gt 7700) { return "F3 after Esc should show the texture again: the cursor is left on the picture last seen; $seen" }
+}
+
+# PgDn held down in an archive goes over the files: the title follows the key, the picture is taken out when the key has rested.
+$tests['far: PgDn held in an archive goes over the names, then shows the picture'] = {
+    $farCmd = New-FarSetup
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
+    if (-not (Test-Path (Join-Path (Split-Path $Far) 'Plugins\arclite'))) { return 'SKIP: this Far has no archive plugin (arclite)' }
+    $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
+    $t = '{CLIENT:1089:595}{SLEEP:1500}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{CTRL:34}{SLEEP:1500}{DOWN}{SLEEP:300}{VK:114}{SLEEP:1500}' +   # into e_many.zip, F3 on its first
+         '{KEYDOWN:34}{SLEEP:400}{SHOT:1}'                     # the first press has its picture at once
+    foreach ($i in 2..7) { $t += "{REPEAT:34:4:33}{SHOT:$i}" }  # twenty-four repeats, looked at six times
+    $t += '{KEYUP:34}{SLEEP:1200}{SHOT:8}{VK:33}{SLEEP:900}{SHOT:9}{ESC}{SLEEP:1500}{F10}{SLEEP:600}{ENTER}{SLEEP:800}'
+    $r = Invoke-Drive 'farhold' $ini $t -StartWaitMs 3000 -StartTitle '} - Far'
+    $script:last = $r
+    Add-Type -AssemblyName System.Drawing
+    $titles = @{}
+    $at = 1..9 | ForEach-Object {
+        $bmp = New-Object Drawing.Bitmap "$WorkDir\farhold_s$_.png"; $c = $bmp.GetPixel(540, 310)
+        $title = New-Object Text.StringBuilder
+        for ($y = 28; $y -lt 43; $y += 2) { for ($x = 10; $x -lt 200; $x++) { [void]$title.Append($(if ($bmp.GetPixel($x, $y).G -gt 100) { '#' } else { '.' })) } }
+        $bmp.Dispose()
+        if ($_ -le 7) { $titles[$title.ToString()] = 1 }
+        if ([Math]::Abs($c.B - 200) -le 2 -and [Math]::Abs($c.R + $c.G - 255) -le 3) { [int][Math]::Round($c.R / 6) } else { 0 }
+    }
+    $seen = "pictures seen (0: none): $($at -join ', '); different titles while the key was down: $($titles.Count) (see $WorkDir\farhold_s*.png)"
+    if ($at -contains 0) { return "a picture should be on the screen all the time; $seen" }
+    if (($at[0..6] | Where-Object { $_ -ne 2 })) { return "the first press should show the second picture, and it should stay while the key is down; $seen" }
+    if ($titles.Count -lt 6) { return "the title should follow the key while it is down; $seen" }
+    if ($at[7] -ne 26) { return "a press and twenty-four repeats from the first picture should end on the 26th; $seen" }
+    if ($at[8] -ne 25) { return "PgUp should then show the one before; $seen" }
 }
 
 # F3 on a picture: the plugin shows it over the whole window; keys and the mouse look closer and move over it.
