@@ -175,8 +175,8 @@ All settings are in one ini file; farterm has no settings window. Copy
 The menu of the "+" (`Ctrl+Shift+T`) has two entries for the file. **Open
 settings** opens it in the program that opens `.ini` files; if there is no file
 yet, the example is copied first. **Reload settings** reads it again and puts it
-to use at once, in the open tabs too. Only the window's size in cells and the
-tabs to open matter at start alone; what `[far]` says reaches programs started
+to use at once, in the open tabs too. Only `[window]`'s size and `maximized` and
+the tabs to open matter at start alone; what `[far]` says reaches programs started
 from then on.
 
 **The font** is the setting that matters most, since the whole window is drawn
@@ -258,6 +258,10 @@ double lines stay double and single ones single. `lines` in `[frames]` is
 `normal` (the default), `tight`, `wide` or `bold`, and `corners` is
 `square` or `round`. Only the drawing differs: what programs send, and what is
 copied, stays the same.
+
+A window opens with the `cols` and `rows` of `[window]`, or maximized with
+`maximized = yes`. A box, and a window started with `--size` or `--at`, is as it
+was asked for all the same. How a window was left is not remembered.
 
 While another window has the keyboard, farterm is darker, as it is behind a
 message. `dim` in `[window]` says how much, in percent; `dim = 0` leaves it as

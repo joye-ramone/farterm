@@ -434,6 +434,21 @@ $tests['box: size and place'] = {
     if (-not $fits) { return "not in the corner of a screen: $($c -join ' ')" }
 }
 
+$tests['start: maximized, but not a box or a size that was asked for'] = {
+    $ini = New-Ini 'max.ini' @('c = cmd.exe /k prompt $G') 'c'
+    Write-File 'max.ini' ([IO.File]::ReadAllText($ini).Replace('dim = 0', "dim = 0`r`nmaximized = yes"))
+    Add-Type -AssemblyName System.Windows.Forms
+    $size = { param($name, $options) $r = Invoke-Drive $name $ini '{BOUNDS:1}' -StartWaitMs 700 -ChildArgs $options
+        $script:last = $r; if ("$r" -match 'bounds1: (\S+) (\d+)x(\d+)') { "$($Matches[2])x$($Matches[3])" } }
+    $work = [Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.WorkingArea.Width)x$($_.WorkingArea.Height)" }
+    $got = & $size 'max1' ''
+    if ($work -notcontains $got) { return "not maximized: $got, the screens have $($work -join ', ')" }
+    foreach ($options in '--box --size 500x300px cmd.exe', '--size 500x300px', '--size 500x300px --at 200,150') {
+        $got = & $size 'max2' $options
+        if ($got -ne '500x300') { return "${options}: $got" }
+    }
+}
+
 $tests['box: a command that ends closes it, and its code comes back'] = {
     $fbox = "$(Split-Path $Exe)\fbox.exe"
     if (-not (Test-Path $fbox)) { return 'SKIP: no fbox.exe beside farterm.exe' }

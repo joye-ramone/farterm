@@ -293,7 +293,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     // the child should start at the final grid size. Resizing a console right
     // after a full-screen program has painted makes conhost reflow that paint
     // into its buffer.
+    // The settings may ask for one too. A box, and a window whose size or place
+    // was named, are as they were asked for.
+    const bool maximized = app.cfg.maximized && !args.box && !args.placed && !args.width && !args.cols;
+    if (maximized && (show == SW_SHOWNORMAL || show == SW_SHOWDEFAULT || show == SW_SHOW)) show = SW_SHOWMAXIMIZED;
     ShowWindow(app.hwnd, show);
+    if (maximized && IsIconic(app.hwnd)) { // started minimized: it is when it comes up
+        WINDOWPLACEMENT place{};
+        place.length = sizeof(place);
+        if (GetWindowPlacement(app.hwnd, &place)) {
+            place.flags |= WPF_RESTORETOMAXIMIZED;
+            place.showCmd = SW_SHOWMINNOACTIVE;
+            SetWindowPlacement(app.hwnd, &place);
+        }
+    }
     // Once it is on the screen Windows knows for certain what is seen of it.
     if ((args.placed || args.width) && !IsIconic(app.hwnd) && !IsZoomed(app.hwnd)) {
         if (const UINT now = GetDpiForWindow(app.hwnd); now != dpi) app.renderer.set_dpi(now);

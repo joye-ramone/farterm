@@ -197,6 +197,8 @@ void apply(Config& cfg, const std::wstring& section, const std::wstring& name, c
             parse_int(value, 20, 500, cfg.cols);
         else if (key == L"rows")
             parse_int(value, 5, 200, cfg.rows);
+        else if (key == L"maximized")
+            parse_bool(value, cfg.maximized);
         else if (key == L"dim")
             parse_int(value, 0, 90, cfg.dim);
     } else if (section == L"colors") {
