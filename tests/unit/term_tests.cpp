@@ -996,6 +996,27 @@ void test_kept_colors() {
     }
 }
 
+// A program asks for its tab to be shown with the code it was given. Printed
+// text that looks the same, but does not know the code, does nothing.
+void test_show_my_tab() {
+    Term x(20, 4);
+    x.feed("\x1b]9999;front;\x1b\\\x1b]9999;front;0123\x1b\\"); // no code was given: nothing fits
+    CHECK(!x.t.take_front_asked());
+    x.t.set_code("0123abcd");
+    x.feed("\x1b]9999;front\x1b\\\x1b]9999;front;\x1b\\\x1b]9999;front;0123\x1b\\\x1b]9999;front;0123abcde\x1b\\");
+    CHECK(!x.t.take_front_asked());
+    x.feed("\x1b]9999;front;0123");
+    x.feed("abcd\x1b\\"); // in two pieces
+    CHECK(x.t.take_front_asked());
+    CHECK(!x.t.take_front_asked()); // once
+
+    CHECK(!x.t.far_here());
+    x.feed("\x1b]9999;scroll;1\x1b\\");
+    CHECK(x.t.far_here());
+    x.feed("\x1b]9999;scroll\x1b\\"); // Far ends
+    CHECK(!x.t.far_here());
+}
+
 // Far's clock sits in the corner of its screen. With the history scrolled under
 // Far the corner of the window keeps it.
 void test_pinned_clock() {
@@ -1211,6 +1232,7 @@ const TestCase kTests[] = {
     {"scroll hint", test_scroll_hint},
     {"kept colours", test_kept_colors},
     {"pinned clock", test_pinned_clock},
+    {"show my tab", test_show_my_tab},
     {"mouse reports", test_mouse_reports},
     {"focus reports", test_focus_reports},
     {"damage", test_damage},

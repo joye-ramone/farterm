@@ -3,6 +3,8 @@
 
 #include "app.h"
 
+#include <cstdio>
+
 // A profile by name; upper and lower case are the same.
 const TabProfile* find_profile(const Config& cfg, const std::wstring& name) {
     for (const TabProfile& profile : cfg.profiles)
@@ -165,6 +167,16 @@ void update_progress(App& app) {
         app.taskbar->SetProgressValue(app.hwnd, static_cast<ULONGLONG>(shown->term.progress_percent()), 100);
 }
 
+// What a tab's programs show to have the tab brought forward: 32 random digits.
+static std::string new_code() {
+    GUID id{};
+    if (FAILED(CoCreateGuid(&id))) return {}; // no code: nothing is taken for one
+    char text[33];
+    std::snprintf(text, sizeof(text), "%08lx%04x%04x%02x%02x%02x%02x%02x%02x%02x%02x", id.Data1, id.Data2, id.Data3, id.Data4[0],
+                  id.Data4[1], id.Data4[2], id.Data4[3], id.Data4[4], id.Data4[5], id.Data4[6], id.Data4[7]);
+    return text;
+}
+
 // `command` is as written in the settings: it may have %VARIABLES% in it.
 void open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir) {
     const std::wstring line = expand_variables(command);
@@ -177,6 +189,9 @@ void open_tab(App& app, const std::wstring& command, const std::wstring& name, c
     s->name = name;
     s->command = command;
     s->dir = dir;
+    const std::string code = new_code();
+    s->term.set_code(code);
+    SetEnvironmentVariableW(L"FARTERM_TAB", std::wstring(code.begin(), code.end()).c_str()); // for this tab's programs
     if (!s->term.init(cols, rows, app.cfg.term, pty_write, s.get()) ||
         !s->pty.start(line.c_str(), dir.c_str(), cols, rows, app.hwnd, kMsgPtyData, kMsgChildExit,
                       static_cast<LPARAM>(s->id))) {

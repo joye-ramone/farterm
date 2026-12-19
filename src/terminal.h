@@ -197,6 +197,12 @@ public:
     // request for one supersedes everything before it; the words about the
     // picture that is shown (ViewOp) follow it in the order they came.
     bool take_image_command(ImageCommand& out);
+    // "Show my tab" (OSC 9999;front;CODE): taken only with the code the tab's
+    // programs were given, so that text which is merely printed cannot say it.
+    void set_code(std::string code) { code_ = std::move(code); }
+    bool take_front_asked() { return std::exchange(front_asked_, false); }
+    // Far has the tab: its plugin has said so, and has not taken it back.
+    bool far_here() const { return scroll_hint_ >= 0; }
     // What the program reports about itself: the progress of a long job
     // (OSC 9;4;state;percent) and the folder it is in (OSC 9;9;path, or
     // OSC 7;file://...). Far sends all of these. take_report_changed() is true
@@ -316,4 +322,6 @@ private:
     std::wstring  reported_dir_;
     bool          report_changed_ = false;
     std::vector<ImageCommand> image_cmds_;
+    std::string               code_;                // see set_code
+    bool                      front_asked_ = false;
 };

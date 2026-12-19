@@ -1143,6 +1143,10 @@ void Terminal::parse_image_osc() {
         image_cmds_.assign(1, ImageCommand{});
         return;
     }
+    if (s.compare(0, 6, "front;") == 0) { // "front;CODE": this tab is to be shown
+        if (!code_.empty() && s.compare(6, std::string::npos, code_) == 0) front_asked_ = true;
+        return;
+    }
     if (s == "info" || s.compare(0, 5, "info;") == 0) { // "info;col;row": where a line about the picture goes; "info": nowhere
         ImageCommand cmd;
         cmd.clear = false;

@@ -507,6 +507,21 @@ OSC 9999 ; clock ; N ST     N cells at the right end of the top row are Far's cl
 OSC 9999 ; keybar ; N ST    N rows at the bottom are Far's key bar
 ```
 
+A macro can have the tab of its Far shown, when something has come for it from
+another program:
+`Plugin.SyncCall("FB6B119A-37A3-4808-99C0-F2717334C0AF", "front")`. The plugin sends
+
+```
+OSC 9999 ; front ; CODE ST  show this tab; CODE is the tab's FARTERM_TAB
+```
+
+Every tab's programs are given a random `FARTERM_TAB` of their own. Without it the
+word does nothing, so a file that is merely printed cannot switch tabs.
+
+While the tab that is shown has a Far in it, farterm's window has the property
+`farterm.far` (`GetPropW`). Other programs can tell by it that a Far is in front;
+a change is announced as a change of the window's title.
+
 Far draws its clock on the top row of the screen and its key bar (`Ctrl+B`)
 on the bottom row. With the history scrolled those rows move down the window;
 the clock and the key bar do not, they stay where they are. (Far does not let

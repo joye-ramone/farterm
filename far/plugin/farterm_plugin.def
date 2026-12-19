@@ -2,6 +2,7 @@ EXPORTS
     GetGlobalInfoW
     SetStartupInfoW
     GetPluginInfoW
+    OpenW
     ProcessViewerEventW
     ProcessConsoleInputW
     ProcessSynchroEventW

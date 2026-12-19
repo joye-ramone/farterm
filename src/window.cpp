@@ -125,6 +125,21 @@ void restart_blink(App& app) {
 
 void update_title(App& app) {
     SetWindowTextW(app.hwnd, tab_label(cur(app)).c_str());
+    update_far_mark(app);
+}
+
+// The window is marked while the tab that is shown has a Far in it, for
+// programs that want to know whether a Far is in front (evgo, which leaves its
+// key to Far then). They follow the window's title, so they are told that way
+// to look again.
+void update_far_mark(App& app) {
+    const bool has_far = cur(app).term.far_here();
+    if (has_far == (GetPropW(app.hwnd, L"farterm.far") != nullptr)) return;
+    if (has_far)
+        SetPropW(app.hwnd, L"farterm.far", reinterpret_cast<HANDLE>(1));
+    else
+        RemovePropW(app.hwnd, L"farterm.far");
+    NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, app.hwnd, OBJID_WINDOW, CHILDID_SELF);
 }
 
 // Outer size of the window whose client area is w x h. The client area reaches
@@ -298,7 +313,18 @@ static void drain_pty(App& app, Session& s) {
         invalidate_bar(app); // ...and every tab's progress
         update_progress(app);
     }
-    if (active) redraw_if_dirty(app); // a background tab is drawn in full when it comes forward
+    if (active) {
+        update_far_mark(app);
+        redraw_if_dirty(app); // a background tab is drawn in full when it comes forward
+    }
+    // Its program has something to show. The window comes to the front if
+    // Windows lets it; whoever sent the program there has usually seen to that.
+    if (s.term.take_front_asked() && app.ready && app.popup.kind == PopupKind::None) {
+        for (size_t i = 0; i < app.tabs.size(); ++i)
+            if (app.tabs[i].get() == &s) switch_tab(app, static_cast<int>(i));
+        if (IsIconic(app.hwnd)) ShowWindow(app.hwnd, SW_RESTORE);
+        SetForegroundWindow(app.hwnd);
+    }
 }
 
 // The update region says what to draw: the row bands invalidated by
@@ -890,6 +916,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         app->perf.write();
         keep_font_size(*app);
         app->ready = false;
+        RemovePropW(hwnd, L"farterm.far");
         for (const auto& tab : app->tabs) release_console_window(*tab);
         app->tabs.clear(); // ends every child
         // A box closed before its program has ended has not done its job: the code

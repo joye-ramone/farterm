@@ -53,6 +53,11 @@
 //
 // so that the clock stays in the corner and the key bar at the bottom while
 // the history is scrolled.
+//
+// A macro can have the tab of its Far shown, when something has come for it
+// from outside: Plugin.SyncCall("FB6B119A-37A3-4808-99C0-F2717334C0AF", "front").
+//
+//     OSC 9999 ; front ; CODE ST  CODE is what the terminal gave the tab's programs (FARTERM_TAB)
 
 #include <plugin.hpp>
 
@@ -1060,6 +1065,19 @@ void WINAPI SetStartupInfoW(const PluginStartupInfo* info) {
         if (number) g_pause_ms = ms;
     }
     evaluate_later(); // the first word about the history, once Far is up
+}
+
+// Called by a macro, with a word that says what for.
+HANDLE WINAPI OpenW(const OpenInfo* info) {
+    if (info->OpenFrom != OPEN_LUAMACRO && info->OpenFrom != OPEN_FROMMACRO) return nullptr;
+    const auto* call = reinterpret_cast<const OpenMacroInfo*>(info->Data);
+    if (!g_enabled || !call || call->Count < 1 || call->Values[0].Type != FMVT_STRING || wcscmp(call->Values[0].String, L"front") != 0)
+        return nullptr;
+    wchar_t     code[64];
+    const DWORD length = GetEnvironmentVariableW(L"FARTERM_TAB", code, 64);
+    if (length == 0 || length >= 64) return nullptr; // a farterm that does not know the word yet
+    send(std::wstring(L"front;") + code);
+    return INVALID_HANDLE_VALUE; // "true" for the macro
 }
 
 void WINAPI GetPluginInfoW(PluginInfo* info) {

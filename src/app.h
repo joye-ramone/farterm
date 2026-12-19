@@ -351,6 +351,7 @@ void invalidate_rows(App& app, int first, int end);
 void redraw_if_dirty(App& app);
 void restart_blink(App& app);
 void update_title(App& app);
+void update_far_mark(App& app);
 void grid_size(App& app, int& cols, int& rows);
 SIZE window_size_for_grid(App& app, int cols, int rows);
 RECT unseen_frame(HWND hwnd);
