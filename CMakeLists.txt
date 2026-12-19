@@ -45,7 +45,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_C_STANDARD 99)
 
-# --- libvterm (vendored, unmodified; see third_party/libvterm/VERSION.txt) ---
+# --- libvterm (vendored, with a few fixes; see third_party/libvterm/VERSION.txt) ---
 set(VTERM_DIR ${CMAKE_SOURCE_DIR}/third_party/libvterm)
 add_library(vterm STATIC
     ${VTERM_DIR}/src/encoding.c

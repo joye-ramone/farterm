@@ -1127,6 +1127,79 @@ void test_damage() {
 }
 
 // Bytes that mean nothing, cut anywhere, must not bring the terminal down.
+// The output is cut wherever the pipe cuts it; the screen must not show where.
+// The tail has a character of two, three and four bytes.
+void test_cut_output() {
+    const std::string rich = "\x1b[38;2;200;120;40mORANGE\x1b[m plain\r\n\x1b[38;5;208mINDEXED\x1b[m\r\n";
+    const std::string panels = "\x1b[H\x1b[44;97mPANEL PANEL PANEL   \r\nPANEL PANEL PANEL   \x1b[m\x1b[4;1H";
+    const std::string back = "\x1b[H\x1b[mORANGE plain\x1b[K\r\n\x1b[33mINDEXED\x1b[m\x1b[K\x1b[4;1H\x1b[31mred "
+                             "\xD0\x96 \xE6\xBC\xA2 \xF0\x9F\x98\x80\x1b[m \x1b]0;a title\x1b\\.";
+    for (const bool kept : {false, true}) { // a screen whose colours are put back, and one left alone
+        const auto shown = [&](size_t cut) {
+            Term x(20, 5);
+            x.feed(rich);
+            if (kept) x.feed("\x1b[?1003h\x1b]9999;scroll;0\x1b\\" + panels + "\x1b]9999;scroll;1\x1b\\");
+            x.feed(std::string_view(back).substr(0, cut));
+            x.feed(std::string_view(back).substr(cut));
+            std::string out;
+            for (int row = 0; row < x.t.rows(); ++row) {
+                out += view_text(x.t, row) + '|';
+                for (int col = 0; col < x.t.cols(); ++col) out += std::to_string(fg_at(x.t, row, col)) + ' ';
+            }
+            return out;
+        };
+        const std::string whole = shown(0);
+        CHECK(whole.find("red \xD0\x96 \xE6\xBC\xA2 \xF0\x9F\x98\x80 .|") != std::string::npos);
+        for (size_t cut = 1; cut < back.size(); ++cut)
+            if (shown(cut) != whole) fail(__FILE__, __LINE__, "cut after byte " + std::to_string(cut) + (kept ? ", kept" : ""));
+    }
+    // Bytes that are the beginning of nothing do not hold anything up for long.
+    Term x(20, 3);
+    x.feed("a\xD0");
+    x.feed("b");
+    CHECK_EQ(view_text(x.t, 0), "a\xEF\xBF\xBD" "b");
+}
+
+// Sequences no program should send. What they broke was memory, so the
+// terminal has to be there and to work afterwards.
+void test_hostile_sequences() {
+    const auto numbers = [](int count, const char* between) {
+        std::string out = "1";
+        for (int i = 1; i < count; ++i) out += std::string(between) + "1";
+        return out;
+    };
+    for (const int count : {16, 17, 18, 31, 32, 33, 34, 100, 5000})
+        for (const char* between : {";", ":"}) {
+            Term x(40, 5);
+            x.feed("\x1b[" + numbers(count, between) + "q\x1b[" + numbers(count, between) + "mtext\x1b[m");
+            CHECK_EQ(view_text(x.t, 0), "text");
+        }
+    {
+        Term x(40, 5); // what fits counts: the 32nd is the colour, the 33rd is left out
+        x.feed("\x1b[" + numbers(31, ";") + ";38;5;1mx");
+        x.feed("\x1b[0;" + numbers(30, ";") + ";32;31my");
+        CHECK_EQ(view_text(x.t, 0), "xy");
+        Term plain(40, 5);
+        plain.feed("\x1b[1;32my");
+        CHECK_EQ(fg_at(x.t, 0, 1), fg_at(plain.t, 0, 0));
+    }
+    {
+        Term x(40, 10);
+        x.feed("\x1b[99999999999999999999;99999999999999999999Hx\x1b[H\x1b]99999999999999999999;a\x07");
+        CHECK_EQ(view_text(x.t, 9), std::string(39, ' ') + "x");
+        x.feed("\x1b[1;5r\x1b[7;9r\x1b[10;40H\x1b" "7"); // a scroll region and a saved cursor...
+        x.t.resize(20, 5);                             // ...that are off the screen now
+        x.feed("\x1b" "8A\x1b[5;1H\nB\n\n\x1bM\x1bM");
+        CHECK(x.t.cursor_view_row() >= 0 && x.t.cursor_view_row() < 5);
+        CHECK(x.t.cursor_col() >= 0 && x.t.cursor_col() < 20);
+    }
+    Term x(10, 3);
+    x.feed("\x1b[5b"); // repeat what was never written
+    x.feed("\r\n\xCC\x81\x1b[5b"); // ...or has no width
+    x.feed("\r\nok\x1b[2b");
+    CHECK_EQ(view_text(x.t, 2), "okkk");
+}
+
 void test_noise() {
     Term     x(40, 10);
     uint32_t state = 12345;
@@ -1323,6 +1396,8 @@ const TestCase kTests[] = {
     {"mouse reports", test_mouse_reports},
     {"focus reports", test_focus_reports},
     {"damage", test_damage},
+    {"cut output", test_cut_output},
+    {"hostile sequences", test_hostile_sequences},
     {"noise", test_noise},
     {"dds: plain formats", test_dds_plain},
     {"dds: what alpha means", test_dds_alpha},

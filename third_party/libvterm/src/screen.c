@@ -187,7 +187,7 @@ static int putglyph(VTermGlyphInfo *info, VTermPos pos, void *user)
   if(i < VTERM_MAX_CHARS_PER_CELL)
     cell->chars[i] = 0;
 
-  for(int col = 1; col < info->width; col++)
+  for(int col = 1; col < info->width && pos.col + col < screen->cols; col++) /* farterm: the screen's edge */
     getcell(screen, pos.row, pos.col + col)->chars[0] = (uint32_t)-1;
 
   VTermRect rect = {

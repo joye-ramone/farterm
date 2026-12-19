@@ -352,6 +352,10 @@ void vterm_set_utf8(VTerm *vt, int is_utf8);
 
 size_t vterm_input_write(VTerm *vt, const char *bytes, size_t len);
 
+/* farterm: added. True if the input so far ends inside a control sequence or
+ * string, so that nothing of one's own can be written in between. */
+bool vterm_input_unfinished(const VTerm *vt);
+
 /* Setting output callback will override the buffer logic */
 typedef void VTermOutputCallback(const char *s, size_t len, void *user);
 void vterm_output_set_callback(VTerm *vt, VTermOutputCallback *func, void *user);

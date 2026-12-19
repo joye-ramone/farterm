@@ -294,6 +294,7 @@ private:
     bool     kept_pushed_ = false;    // a row went into history since the mouse was let go
     uint64_t kept_until_ = 0;         // the mouse was let go: the copy is good until then (tick count); 0 = still held
     uint8_t  scan_ = 0;               // where feed() is in a "CSI ? ... l" sequence
+    std::string             cut_char_;           // the first bytes of a character the output was cut in
     uint64_t                sb_dropped_ = 0;
     bool                    sb_locked_ = false;  // resizing: libvterm must not add rows to history
     // Whether the newest history row holds all of its cells. A row that came

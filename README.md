@@ -658,7 +658,7 @@ make farterm call on a server of the sender's choosing.
 | `docs/` | Notes for later: free code signing, standard picture protocols. `conpty-probe.ps1` there shows what a console host does with given sequences on the way through ConPTY. |
 | `far/plugin/` | The Far plugin `farterm.dll`: pictures in Quick View and on `F3`, what the history is to Far, where its clock and key bar are. |
 | `far/patch/` | The optional patch to Far (`far-patch` in the release zip). |
-| `third_party/libvterm` | libvterm 0.3.3, unmodified (MIT licence). |
+| `third_party/libvterm` | libvterm 0.3.3 with a few fixes, listed in its `VERSION.txt` (MIT licence). |
 | `third_party/DirectXTex` | The part of Microsoft's DirectXTex that reads DDS files, unmodified (MIT licence). |
 | `third_party/bcdec` | bcdec, the block decoder, one header, unmodified (MIT licence or the Unlicense). |
 

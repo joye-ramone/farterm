@@ -108,6 +108,15 @@ static void string_fragment(VTerm *vt, const char *str, size_t len, bool final)
   vt->parser.string_initial = false;
 }
 
+/* farterm: a number in a sequence takes no more digits from here on */
+#define ARG_VALUE_MAX 100000000
+
+/* farterm: added */
+bool vterm_input_unfinished(const VTerm *vt)
+{
+  return vt->parser.state != NORMAL || vt->parser.in_esc;
+}
+
 size_t vterm_input_write(VTerm *vt, const char *bytes, size_t len)
 {
   size_t pos = 0;
@@ -220,24 +229,35 @@ size_t vterm_input_write(VTerm *vt, const char *bytes, size_t len)
     case CSI_ARGS:
       /* Numerical value of argument */
       if(c >= '0' && c <= '9') {
+        /* farterm: arguments there is no room for are left out, and a value
+         * stops growing before it overflows */
+        if(vt->parser.v.csi.argi >= CSI_ARGS_MAX)
+          break;
         if(vt->parser.v.csi.args[vt->parser.v.csi.argi] == CSI_ARG_MISSING)
           vt->parser.v.csi.args[vt->parser.v.csi.argi] = 0;
-        vt->parser.v.csi.args[vt->parser.v.csi.argi] *= 10;
-        vt->parser.v.csi.args[vt->parser.v.csi.argi] += c - '0';
+        if(vt->parser.v.csi.args[vt->parser.v.csi.argi] < ARG_VALUE_MAX) {
+          vt->parser.v.csi.args[vt->parser.v.csi.argi] *= 10;
+          vt->parser.v.csi.args[vt->parser.v.csi.argi] += c - '0';
+        }
         break;
       }
       if(c == ':') {
-        vt->parser.v.csi.args[vt->parser.v.csi.argi] |= CSI_ARG_FLAG_MORE;
+        /* farterm: the last one that fits has none after it */
+        if(vt->parser.v.csi.argi < CSI_ARGS_MAX - 1)
+          vt->parser.v.csi.args[vt->parser.v.csi.argi] |= CSI_ARG_FLAG_MORE;
         c = ';';
       }
       if(c == ';') {
-        vt->parser.v.csi.argi++;
-        vt->parser.v.csi.args[vt->parser.v.csi.argi] = CSI_ARG_MISSING;
+        if(vt->parser.v.csi.argi < CSI_ARGS_MAX)
+          vt->parser.v.csi.argi++;
+        if(vt->parser.v.csi.argi < CSI_ARGS_MAX)
+          vt->parser.v.csi.args[vt->parser.v.csi.argi] = CSI_ARG_MISSING;
         break;
       }
 
       /* else fallthrough */
-      vt->parser.v.csi.argi++;
+      if(vt->parser.v.csi.argi < CSI_ARGS_MAX)
+        vt->parser.v.csi.argi++;
       vt->parser.intermedlen = 0;
       vt->parser.state = CSI_INTERMED;
     case CSI_INTERMED:
@@ -263,9 +283,10 @@ size_t vterm_input_write(VTerm *vt, const char *bytes, size_t len)
       if(c >= '0' && c <= '9') {
         if(vt->parser.v.osc.command == -1)
           vt->parser.v.osc.command = 0;
-        else
+        if(vt->parser.v.osc.command < ARG_VALUE_MAX) { /* farterm: no overflow */
           vt->parser.v.osc.command *= 10;
-        vt->parser.v.osc.command += c - '0';
+          vt->parser.v.osc.command += c - '0';
+        }
         break;
       }
       if(c == ';') {

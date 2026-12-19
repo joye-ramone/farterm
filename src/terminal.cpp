@@ -213,7 +213,31 @@ void Terminal::set_options(const TerminalOptions& options) {
     scroll_offset_ = std::min(scroll_offset_, static_cast<int>(scrollback_.size()));
 }
 
+// How many bytes at the end are the beginning of a UTF-8 character whose rest is missing.
+static size_t unfinished_char(const char* data, size_t len) {
+    for (size_t back = 1; back <= std::min<size_t>(len, 3); ++back) {
+        const auto b = static_cast<unsigned char>(data[len - back]);
+        if ((b & 0xC0) == 0x80) continue; // not its first byte
+        const size_t size = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
+        return size > back ? back : 0;
+    }
+    return 0;
+}
+
 void Terminal::feed(const char* data, size_t len) {
+    // Output is cut where the pipe happens to cut it. The beginning of a
+    // character waits for its rest: libvterm would make two broken ones of it.
+    std::string joined;
+    if (!cut_char_.empty()) {
+        joined = std::move(cut_char_);
+        joined.append(data, len);
+        data = joined.data();
+        len = joined.size();
+    }
+    const size_t unfinished = unfinished_char(data, len);
+    cut_char_.assign(data + len - unfinished, unfinished);
+    len -= unfinished;
+
     size_t begin = 0;
     if (restores_ && !kept_.empty()) {
         // Colours are put back at the very moment the program lets go of the
@@ -502,6 +526,9 @@ bool Terminal::restore_kept() {
 
 void Terminal::settle_kept() {
     if (kept_.empty()) return;
+    // The output was cut inside a sequence: what is written here would break
+    // it. There is more to come, and the next piece ends here again.
+    if (vterm_input_unfinished(vt_)) return;
     const uint64_t now = GetTickCount64();
     // While the program has the mouse it can write any of the output back at
     // any time - whenever it redraws something near it, or takes a menu away

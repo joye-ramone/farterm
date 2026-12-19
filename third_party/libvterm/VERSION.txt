@@ -1,1 +1,14 @@
-neovim/libvterm @ 934bc2fbf21800ac3458a499df8820ca5fb45fd3 (2025-11-20), unmodified
+neovim/libvterm @ 934bc2fbf21800ac3458a499df8820ca5fb45fd3 (2025-11-20), with changes
+
+Every change is marked "farterm:" in the source. To be made again after an update,
+unless the original has them by then:
+
+- src/parser.c, src/vterm_internal.h: a sequence with more numbers than there is
+  room for wrote past the array and over the callback pointers, which crashed. The
+  rest is left out now, and there is room for 32 instead of 16. Numbers stop growing
+  before they overflow.
+- src/state.c: a saved cursor (ESC 8) or a scroll region that the smaller screen no
+  longer has is brought back into it; repeating a character of no width (CSI b)
+  never ended.
+- src/screen.c: the second half of a wide character may be past the right edge.
+- src/parser.c, include/vterm.h: vterm_input_unfinished(), new.
