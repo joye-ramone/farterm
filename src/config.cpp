@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cwchar>
+#include <string>
+#include <utility>
 #include <vector>
 
 std::wstring config_path() {
@@ -25,15 +27,13 @@ namespace {
 constexpr DWORD  kMaxConfigBytes = 256 * 1024;
 constexpr size_t kMaxProfiles = 32;
 
-// The whole file as text. UTF-8, with or without a byte order mark. An editor
-// may have it open.
-bool read_text(const std::wstring& path, std::wstring& text) {
+// The whole file. An editor may have it open.
+bool read_bytes(const std::wstring& path, std::string& bytes) {
     const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                     nullptr, OPEN_EXISTING, 0, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
-    std::vector<char> bytes;
-    LARGE_INTEGER     size{};
-    bool              ok = GetFileSizeEx(file, &size) && size.QuadPart <= kMaxConfigBytes;
+    LARGE_INTEGER size{};
+    bool          ok = GetFileSizeEx(file, &size) && size.QuadPart <= kMaxConfigBytes;
     if (ok && size.QuadPart > 0) {
         bytes.resize(static_cast<size_t>(size.QuadPart));
         DWORD got = 0;
@@ -41,17 +41,34 @@ bool read_text(const std::wstring& path, std::wstring& text) {
         bytes.resize(ok ? got : 0);
     }
     CloseHandle(file);
-    if (!ok) return false;
+    return ok;
+}
 
-    size_t skip = 0;
-    if (bytes.size() >= 3 && bytes[0] == '\xEF' && bytes[1] == '\xBB' && bytes[2] == '\xBF') skip = 3;
-    const int in_len = static_cast<int>(bytes.size() - skip);
+// What the byte order mark takes at the start of a file, if it has one.
+size_t mark_length(const std::string& bytes) {
+    return bytes.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
+}
+
+// The file as text: it is UTF-8, with or without that mark.
+bool read_text(const std::wstring& path, std::wstring& text) {
+    std::string bytes;
+    if (!read_bytes(path, bytes)) return false;
+    const size_t skip = mark_length(bytes);
+    const int    in_len = static_cast<int>(bytes.size() - skip);
     if (in_len <= 0) return true;
     const int n = MultiByteToWideChar(CP_UTF8, 0, bytes.data() + skip, in_len, nullptr, 0);
     if (n <= 0) return false;
     text.resize(static_cast<size_t>(n));
     MultiByteToWideChar(CP_UTF8, 0, bytes.data() + skip, in_len, text.data(), n);
     return true;
+}
+
+std::string to_utf8(const std::wstring& text) {
+    const int   in_len = static_cast<int>(text.size());
+    const int   n = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), in_len, nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(std::max(n, 0)), '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, text.c_str(), in_len, out.data(), n, nullptr, nullptr);
+    return out;
 }
 
 std::wstring trim(const std::wstring& s) {
@@ -134,6 +151,12 @@ bool parse_look(const std::wstring& value, const LookName<Look> (&looks)[N], Loo
     return false;
 }
 
+// A folder as written: quotes are not needed but allowed, and so is %USERPROFILE%.
+std::wstring folder(const std::wstring& value) {
+    const size_t quotes = value.size() >= 2 && value.front() == L'"' && value.back() == L'"' ? 1 : 0;
+    return expand_variables(value.substr(quotes, value.size() - 2 * quotes));
+}
+
 // `name` is the key as written; `key` is the same in lower case.
 void apply(Config& cfg, const std::wstring& section, const std::wstring& name, const std::wstring& key,
            const std::wstring& value) {
@@ -144,7 +167,7 @@ void apply(Config& cfg, const std::wstring& section, const std::wstring& name, c
                 profile.command = value;
                 return;
             }
-        if (cfg.profiles.size() < kMaxProfiles) cfg.profiles.push_back(TabProfile{name, value});
+        if (cfg.profiles.size() < kMaxProfiles) cfg.profiles.push_back(TabProfile{name, value, {}});
     } else if (section == L"tabs") {
         if (key == L"new") {
             cfg.new_tab = value;
@@ -217,7 +240,8 @@ bool load_config(Config& cfg) {
     std::wstring text;
     if (!read_text(config_path(), text)) return false;
 
-    std::wstring section;
+    std::vector<std::pair<std::wstring, std::wstring>> folders; // the profiles they are for may come later
+    std::wstring                                       section;
     for (size_t pos = 0; pos < text.size();) {
         size_t eol = text.find(L'\n', pos);
         if (eol == std::wstring::npos) eol = text.size();
@@ -233,7 +257,78 @@ bool load_config(Config& cfg) {
         const size_t eq = line.find(L'=');
         if (eq == std::wstring::npos) continue;
         const std::wstring name = trim(line.substr(0, eq));
-        apply(cfg, section, name, lower(name), trim(line.substr(eq + 1)));
+        if (section == L"folders")
+            folders.emplace_back(lower(name), folder(trim(line.substr(eq + 1))));
+        else
+            apply(cfg, section, name, lower(name), trim(line.substr(eq + 1)));
     }
+    for (const auto& [name, dir] : folders)
+        for (TabProfile& profile : cfg.profiles)
+            if (lower(profile.name) == name) profile.dir = dir;
     return true;
+}
+
+std::wstring expand_variables(const std::wstring& text) {
+    const DWORD n = ExpandEnvironmentStringsW(text.c_str(), nullptr, 0); // with the ending zero
+    if (n == 0) return text;
+    std::wstring out(n, L'\0');
+    const DWORD  got = ExpandEnvironmentStringsW(text.c_str(), out.data(), n);
+    if (got == 0 || got > n) return text;
+    out.resize(got - 1);
+    return out;
+}
+
+// Adds a line at the end of a section: after its last line that is not blank.
+// A section that is not there yet is made, after the section `after` or at the
+// end. In the file's own bytes: nothing else in it changes.
+static void add_line(std::string& file, const std::string& section, const std::string& after, const std::string& line) {
+    size_t      at = std::string::npos;       // where the line goes...
+    size_t      at_after = std::string::npos; // ...or the section, if there is none
+    std::string current;
+    for (size_t pos = mark_length(file); pos < file.size();) {
+        size_t eol = file.find('\n', pos);
+        eol = eol == std::string::npos ? file.size() : eol + 1;
+        const size_t first = file.find_first_not_of(" \t\r\n", pos);
+        pos = eol;
+        if (first >= eol) continue; // blank
+        if (file[first] == '[') {
+            current.clear();
+            for (const char ch : file.substr(first + 1, eol - first - 1)) {
+                if (ch == ']') break;
+                if (ch != ' ' && ch != '\t') current += ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch;
+            }
+        }
+        if (current == section) at = eol;
+        if (current == after) at_after = eol;
+    }
+    const std::string nl = file.find('\n') != std::string::npos && file.find("\r\n") == std::string::npos ? "\n" : "\r\n";
+    std::string       added = line + nl;
+    if (at == std::string::npos) {
+        at = at_after == std::string::npos ? file.size() : at_after;
+        added = (at > mark_length(file) ? nl : std::string()) + "[" + section + "]" + nl + added;
+    }
+    if (at > mark_length(file) && file[at - 1] != '\n') added.insert(0, nl); // the last line of the file has no end
+    file.insert(at, added);
+}
+
+bool save_profile(const TabProfile& profile) {
+    const std::wstring path = config_path();
+    std::string        bytes;
+    if (!read_bytes(path, bytes) || bytes.find('\0') != std::string::npos) return false; // UTF-16: not read either
+    const std::string name = to_utf8(profile.name) + " = ";
+    add_line(bytes, "profiles", "", name + to_utf8(profile.command));
+    if (!profile.dir.empty()) add_line(bytes, "folders", "profiles", name + to_utf8(profile.dir));
+    if (bytes.size() > kMaxConfigBytes) return false;
+
+    // Written beside the file first, so that it is never there by half.
+    const std::wstring fresh = path + L".new";
+    const HANDLE file = CreateFileW(fresh.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    const DWORD size = static_cast<DWORD>(bytes.size());
+    DWORD       written = 0;
+    const bool  ok = WriteFile(file, bytes.data(), size, &written, nullptr) && written == size;
+    CloseHandle(file);
+    if (ok && ReplaceFileW(path.c_str(), fresh.c_str(), nullptr, 0, nullptr, nullptr)) return true;
+    DeleteFileW(fresh.c_str());
+    return false;
 }

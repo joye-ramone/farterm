@@ -9,7 +9,8 @@
 // The "+" shows the same menu, which also opens and reloads farterm.ini; a
 // right-click on it opens the default profile (`new` in [tabs]) at once.
 //
-// The taskbar icon is the icon of the program the active tab was started with.
+// The taskbar icon is the icon of the program the active tab was started with,
+// with a small farterm icon in its corner.
 //
 // What a program reports about itself is used (Far reports both): the progress
 // of a long job shows as a line in its tab and on the taskbar button, and a new
@@ -91,7 +92,7 @@ static bool open_first_tabs(App& app, const Arguments& args) {
     std::wstring missing;
     const auto   open = [&](const std::wstring& name) {
         const TabProfile* profile = app.own_profiles ? find_profile(app.cfg, name) : nullptr;
-        if (profile) open_tab(app, profile->command, profile->name);
+        if (profile) open_profile(app, static_cast<int>(profile - app.cfg.profiles.data()));
         return profile != nullptr;
     };
     for (const std::wstring& name : args.profiles)
@@ -145,6 +146,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     if (!app.hwnd) return 1;
 
     DragAcceptFiles(app.hwnd, TRUE);
+    app.taskbar_message = RegisterWindowMessageW(L"TaskbarButtonCreated");
+    ChangeWindowMessageFilterEx(app.hwnd, app.taskbar_message, MSGFLT_ALLOW, nullptr); // when farterm runs as administrator
 
     const UINT dpi = GetDpiForWindow(app.hwnd);
     if (!app.renderer.init(app.hwnd, app.cfg.font_family, app.cfg.font_pt, dpi)) {

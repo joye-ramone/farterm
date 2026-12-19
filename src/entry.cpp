@@ -106,10 +106,10 @@ void entry_char(App& app, wchar_t ch) {
     entry_changed(app);
 }
 
-// The first line of the clipboard's text, added to what is being typed.
-static void entry_paste(App& app) {
-    if (!OpenClipboard(app.hwnd)) return;
+// The first line of the clipboard's text, for a place where one line is typed.
+std::wstring clipboard_line(HWND hwnd) {
     std::wstring text;
+    if (!OpenClipboard(hwnd)) return text;
     if (const HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
         if (const auto* p = static_cast<const wchar_t*>(GlobalLock(h))) {
             text.assign(p, wcsnlen(p, 256));
@@ -118,6 +118,11 @@ static void entry_paste(App& app) {
     }
     CloseClipboard();
     text.erase(std::min(text.find_first_of(L"\r\n"), text.size()));
+    return text;
+}
+
+static void entry_paste(App& app) {
+    std::wstring text = clipboard_line(app.hwnd);
     text.erase(std::min(256 - std::min<size_t>(256, app.entry_text.size()), text.size()));
     if (text.empty()) return;
     app.entry_text += text;

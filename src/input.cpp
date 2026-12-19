@@ -214,7 +214,7 @@ void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp) {
     if (app.popup.kind != PopupKind::None) {
         if (down) {
             app.swallow_up_vk = vk; // the popup may go with this key; its release is not the application's
-            if (vk != VK_PACKET) popup_key(app, vk, ctrl, shift);
+            popup_key(app, vk, ctrl, shift, chars, count);
             return;
         }
         // The application saw Ctrl and Shift go down for the shortcut that

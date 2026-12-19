@@ -72,7 +72,7 @@ void set_profiles(App& app) {
         if (name.empty()) name = command;
         name.erase(0, name.find_last_of(L"\\/") + 1); // npos + 1 is 0
         name.resize(std::min(name.size(), name.find_last_of(L'.')));
-        cfg.profiles.push_back(TabProfile{std::move(name), std::move(command)});
+        cfg.profiles.push_back(TabProfile{std::move(name), std::move(command), {}});
     } else if (const TabProfile* profile = find_profile(cfg, cfg.new_tab)) {
         app.default_profile = static_cast<int>(profile - cfg.profiles.data());
     }
@@ -83,8 +83,19 @@ static void load_icons(Session& s, const std::wstring& command) {
     if (!path.empty()) ExtractIconExW(path.c_str(), 0, &s.icon_big, &s.icon_small, 1);
 }
 
+// The taskbar's own interface, made the first time there is something to show.
+static ITaskbarList3* taskbar(App& app) {
+    if (!app.taskbar) {
+        if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&app.taskbar))))
+            return nullptr;
+        if (FAILED(app.taskbar->HrInit())) app.taskbar.Reset();
+    }
+    return app.taskbar.Get();
+}
+
 // The taskbar and Alt+Tab show the icon of the program in the active tab, or
-// farterm's own if that program has none.
+// farterm's own if that program has none. A program's icon has farterm's small
+// one in its corner on the taskbar, to tell it from the program in a window of its own.
 void update_icon(App& app) {
     const auto own = [](int cx, int cy) {
         return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_FARTERM), IMAGE_ICON,
@@ -95,6 +106,15 @@ void update_icon(App& app) {
     const HICON    little = s.icon_small ? s.icon_small : s.icon_big ? s.icon_big : own(SM_CXSMICON, SM_CYSMICON);
     SendMessageW(app.hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
     SendMessageW(app.hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(little));
+    if (ITaskbarList3* const bar = taskbar(app)) {
+        const bool others = s.icon_big || s.icon_small;
+        bar->SetOverlayIcon(app.hwnd, others ? own(SM_CXSMICON, SM_CYSMICON) : nullptr, others ? L"farterm" : L"");
+    }
+}
+
+static bool is_folder(const std::wstring& path) {
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 // The folder a new tab starts in: the one the active tab's program says it is
@@ -103,9 +123,21 @@ void update_icon(App& app) {
 static std::wstring new_tab_dir(App& app) {
     if (app.tabs.empty()) return {};
     const std::wstring& dir = cur(app).term.reported_dir();
-    if (dir.empty()) return {};
-    const DWORD attrs = GetFileAttributesW(dir.c_str());
-    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) ? dir : std::wstring();
+    return !dir.empty() && is_folder(dir) ? dir : std::wstring();
+}
+
+// The active tab as a profile: what it was started with, in the folder it is in
+// as far as that is known. The name is only a suggestion.
+TabProfile active_tab_profile(App& app) {
+    const Session& s = cur(app);
+    TabProfile     profile{s.custom_name, s.command, new_tab_dir(app)};
+    if (profile.dir.empty()) profile.dir = s.dir;
+    if (profile.name.empty() && !profile.dir.empty()) {
+        std::wstring dir = profile.dir;
+        while (!dir.empty() && (dir.back() == L'\\' || dir.back() == L':')) dir.pop_back();
+        profile.name = dir.substr(dir.find_last_of(L'\\') + 1); // npos + 1 is 0
+    }
+    return profile;
 }
 
 // Progress on the taskbar button: the active tab's, or failing that the first
@@ -117,14 +149,7 @@ void update_progress(App& app) {
         if (app.tabs[i]->term.progress_state() != ProgressState::None) shown = app.tabs[i].get();
     if (!shown && !app.taskbar) return; // nothing to show and nothing to take back
 
-    if (!app.taskbar) {
-        if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&app.taskbar))))
-            return;
-        if (FAILED(app.taskbar->HrInit())) {
-            app.taskbar.Reset();
-            return;
-        }
-    }
+    if (!taskbar(app)) return;
     TBPFLAG flag = TBPF_NOPROGRESS;
     if (shown) {
         switch (shown->term.progress_state()) {
@@ -140,21 +165,26 @@ void update_progress(App& app) {
         app.taskbar->SetProgressValue(app.hwnd, static_cast<ULONGLONG>(shown->term.progress_percent()), 100);
 }
 
+// `command` is as written in the settings: it may have %VARIABLES% in it.
 void open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir) {
+    const std::wstring line = expand_variables(command);
+
     int cols, rows;
     grid_size(app, cols, rows);
 
     auto s = std::make_unique<Session>();
     s->id = app.next_session_id++;
     s->name = name;
+    s->command = command;
+    s->dir = dir;
     if (!s->term.init(cols, rows, app.cfg.term, pty_write, s.get()) ||
-        !s->pty.start(command.c_str(), dir.c_str(), cols, rows, app.hwnd, kMsgPtyData, kMsgChildExit,
+        !s->pty.start(line.c_str(), dir.c_str(), cols, rows, app.hwnd, kMsgPtyData, kMsgChildExit,
                       static_cast<LPARAM>(s->id))) {
-        show_start_error(app, command);
+        show_start_error(app, line);
         return;
     }
 
-    load_icons(*s, command);
+    load_icons(*s, line);
 
     if (window_empty(app)) {
         app.tabs.clear(); // its place is taken
@@ -192,8 +222,12 @@ bool open_empty_tab(App& app) {
 
 void open_profile(App& app, int index) {
     if (index < 0 || static_cast<size_t>(index) >= app.cfg.profiles.size()) return;
-    const TabProfile& profile = app.cfg.profiles[static_cast<size_t>(index)];
-    open_tab(app, profile.command, profile.name, new_tab_dir(app));
+    const TabProfile profile = app.cfg.profiles[static_cast<size_t>(index)];
+    if (!profile.dir.empty() && !is_folder(profile.dir)) {
+        show_start_error(app, profile.command + L"\nNo such folder: " + profile.dir);
+        return;
+    }
+    open_tab(app, profile.command, profile.name, profile.dir.empty() ? new_tab_dir(app) : profile.dir);
 }
 
 // The menu of "+" and Ctrl+Shift+T: the profiles, and what else there is to do
@@ -204,6 +238,7 @@ void show_profile_menu(App& app, bool centred) {
     for (const TabProfile& profile : app.cfg.profiles) menu.items.push_back(profile.name);
     menu.split = static_cast<int>(menu.items.size());
     menu.items.insert(menu.items.end(), {L"Open settings", L"Reload settings", L"Keys\tCtrl+Shift+F1"});
+    if (!window_empty(app)) menu.items.push_back(L"Save tab as profile"); // last: the numbers of the others stay
     menu.current = app.default_profile;
     menu.centred = centred;
     menu.x = bar_layout(app).new_x;
@@ -217,6 +252,7 @@ void choose_profile_menu(App& app, int index) {
     case 0: open_settings(app); break;
     case 1: reload_settings(app); break;
     case 2: toggle_keys(app); break;
+    case 3: ask_profile_name(app); break;
     default: open_profile(app, index); break;
     }
 }

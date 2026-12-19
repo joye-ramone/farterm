@@ -79,6 +79,9 @@ struct PopupState {
     std::wstring              title;         // message only
     std::wstring              text;          // message only; may have several lines
     bool                      error = false; // message only: it reports a failure
+    bool                      input = false; // message only: there is a field to type in...
+    std::wstring              value;         // ...with this in it...
+    bool                      fresh = false; // ...which the first character typed replaces
     int                       split = 0;     // menu only: a line is drawn above this entry (0 = none)
     bool                      centred = false; // menu only: in the middle of the window...
     int                       x = 0;         // ...or with its top left corner here, where it fits
@@ -93,6 +96,7 @@ struct PopupLayout {
     RECT              box{};
     RECT              title{}; // message only, like `text`
     RECT              text{};
+    RECT              input{}; // only if there is one
     std::vector<RECT> items;
 };
 

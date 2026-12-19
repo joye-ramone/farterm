@@ -51,6 +51,56 @@ void open_settings(App& app) {
         show_message(app, L"Could not open the settings", path, {L"OK"}, true, PopupAction::None);
 }
 
+// "Save tab as profile" in the menu: asks for the name. What is saved is what
+// the tab was started with and the folder it is in now.
+static std::wstring new_profile_text(const App& app) {
+    return L"Runs: " + app.new_profile.command +
+           (app.new_profile.dir.empty() ? std::wstring() : L"\nIn:   " + app.new_profile.dir) + L"\n\nName of the profile:";
+}
+
+void ask_profile_name(App& app) {
+    app.new_profile = active_tab_profile(app);
+    show_message(app, L"Save tab as profile", new_profile_text(app), {L"Save", L"Cancel"}, false, PopupAction::SaveProfile);
+    app.popup.input = true;
+    app.popup.value = app.new_profile.name;
+    app.popup.fresh = !app.popup.value.empty();
+}
+
+static std::wstring trimmed(const std::wstring& name) {
+    const size_t first = name.find_first_not_of(L' ');
+    return first == std::wstring::npos ? std::wstring() : name.substr(first, name.find_last_not_of(L' ') - first + 1);
+}
+
+// Whether the name typed can be one. If not, the question stays and says why.
+bool check_profile_name(App& app) {
+    const std::wstring name = trimmed(app.popup.value);
+    const wchar_t*     why = nullptr;
+    if (name.empty())
+        why = L"It needs a name.";
+    else if (name.find_first_of(L"=,") != std::wstring::npos || wcschr(L";#[\"", name[0]))
+        why = L"Not a name for the settings file: no = or , in it, and no ; # [ \" at its start.";
+    else if (find_profile(app.cfg, name))
+        why = L"There is a profile with this name already.";
+    if (!why) return true;
+    app.popup.text = new_profile_text(app) + L"\n" + why;
+    app.popup.error = true;
+    invalidate_all(app);
+    return false;
+}
+
+void save_tab_profile(App& app, const std::wstring& name) {
+    const std::wstring path = config_path();
+    app.new_profile.name = trimmed(name);
+    const bool there = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES || create_settings(path);
+    // The first profile in the file: the default command, which was offered
+    // without one, goes in before it to stay in the menu.
+    const bool kept = !there || app.own_profiles || app.cfg.profiles.empty() || save_profile(app.cfg.profiles[0]);
+    if (there && kept && save_profile(app.new_profile))
+        reload_settings(app); // and it is in the menu
+    else
+        show_message(app, L"Could not write the settings", path, {L"OK"}, true, PopupAction::None);
+}
+
 // Reads the file again and puts everything in it to use at once, for the tabs
 // that are open too. What only matters at start (the window's size in cells, the
 // tabs to open) is left alone, and so is a program's environment once it runs.

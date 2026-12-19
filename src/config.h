@@ -5,10 +5,11 @@
 #include <string>
 #include <vector>
 
-// A kind of tab: a name and the command line it runs.
+// A kind of tab: a name, the command line it runs and the folder it starts in.
 struct TabProfile {
     std::wstring name;
     std::wstring command;
+    std::wstring dir; // [folders]; empty = the folder the active tab is in
 };
 
 // How the cursor looks where the program in the tab has not asked for a bar or
@@ -54,3 +55,10 @@ std::wstring config_path();
 // Reads that file. An unknown key or a bad value just leaves the default, and so
 // does a missing file; false says that there was none, or that it could not be read.
 bool load_config(Config& cfg);
+
+// Text with %NAME% replaced by that environment variable, where there is one.
+std::wstring expand_variables(const std::wstring& text);
+
+// Writes a profile into that file, which has to be there: a line at the end of
+// [profiles], and one in [folders] if it has a folder. The rest stays as it is.
+bool save_profile(const TabProfile& profile);

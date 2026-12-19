@@ -567,9 +567,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MBUTTONUP:
             popup_mouse(*app, msg, wp, lp);
             return 0;
-        case WM_MOUSEWHEEL:
         case WM_CHAR:
         case WM_SYSCHAR:
+            popup_char(*app, static_cast<wchar_t>(wp));
+            return 0;
+        case WM_MOUSEWHEEL:
             return 0;
         case WM_NCLBUTTONDOWN: // a menu goes as soon as something else is clicked or the window is left
         case WM_NCLBUTTONDBLCLK:
@@ -585,6 +587,15 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         default: break;
         }
+    }
+
+    // The taskbar has made the window's button, at start or because the taskbar
+    // itself was started again: what it shows beside the icon is set now.
+    if (msg == app->taskbar_message && msg != 0) {
+        app->taskbar.Reset();
+        update_icon(*app);
+        update_progress(*app);
+        return 0;
     }
 
     switch (msg) {

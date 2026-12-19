@@ -443,11 +443,47 @@ $tests['start: -p opens a profile'] = {
     if ((Get-Ran) -ne 1) { return "after a name that is not a profile the menu did not open one ($(Get-Ran))" }
 }
 
+$tests['profile: its folder, and a .cmd file run in it'] = {
+    $dir = "$WorkDir\a folder"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Write-File 'a folder\set up.cmd' "@echo off`r`nset FROM_SETUP=set`r`ntitle SETUP-DONE`r`n"
+    $env:FARTERM_TEST_DIR = $WorkDir   # a variable in the folder's name, and no quotes
+    $profiles = @('c = cmd.exe /k prompt $G', 'dev = %comspec% /k "set up.cmd"', 'ps = powershell.exe -NoLogo -NoProfile', 'gone = cmd.exe')
+    $folders = "[folders]`r`nps = `"$dir`"`r`nDEV = %FARTERM_TEST_DIR%\a folder`r`ngone = $WorkDir\no-such-folder`r`n"
+    $ini = New-Ini 'folders.ini' $profiles '' $folders
+    try {
+        Clear-Ran; Remove-Item "$dir\*.txt" -ErrorAction SilentlyContinue
+        # Typed at the prompt that the file left behind: in which folder, and is what it set still there?
+        $r = Invoke-Drive 'folder' $ini '{CLIENT:1089:595}{SLEEP:500}2{SLEEP:1200}set from_setup>here.txt{ENTER}{SLEEP:500}{CTRLSHIFT:84}{SLEEP:300}3{SLEEP:3500}ni ps.txt{ENTER}{SLEEP:800}{SHOT:1}{CTRLSHIFT:84}{SLEEP:300}4{SLEEP:500}{SHOT:2}'
+        $script:last = $r
+    } finally { $env:FARTERM_TEST_DIR = $null }
+    if (-not (Test-Path "$dir\here.txt")) { return 'cmd did not start in the folder of its profile' }
+    if ((Get-Content "$dir\here.txt") -notmatch 'FROM_SETUP=set') { return 'what the .cmd file set is gone: ' + (Get-Content "$dir\here.txt") }
+    if (-not (Test-Path "$dir\ps.txt")) { return 'PowerShell did not start in the folder of its profile' }
+    if (-not (Test-Images "$WorkDir\folder_s1.png" "$WorkDir\folder_s2.png")) { return 'no message about the folder that is not there' }
+}
+
+$tests['profile: a tab saved as one'] = {
+    # The folder is the one the program in the tab said it is in. Comments stay, and so does the rest of the file.
+    $before = "; my settings`r`n[cursor]`r`nblink = no`r`n[profiles]`r`nc = cmd.exe /k prompt `$G`r`n; a note`r`n`r`n[tabs]`r`nopen = c"
+    Write-File 'save.ini' $before
+    $dialog = '{CTRLSHIFT:84}{SLEEP:300}{END}{ENTER}{SLEEP:300}'
+    $t = '{CLIENT:1089:595}{SLEEP:500}.\uri.cmd{ENTER}{SLEEP:500}' + $dialog + '{SHOT:1}c{ENTER}{SLEEP:200}{SHOT:2}{BACK}my fonts{ENTER}{SLEEP:500}{SHOT:3}' +   # "c" is taken
+         $dialog + 'no{ESC}{SLEEP:300}{CTRLSHIFT:84}{SLEEP:300}2{SLEEP:1200}title %cd%{ENTER}{SLEEP:500}'
+    $r = Invoke-Drive 'save' "$WorkDir\save.ini" $t
+    $script:last = $r
+    $want = "; my settings`r`n[cursor]`r`nblink = no`r`n[profiles]`r`nc = cmd.exe /k prompt `$G`r`n; a note`r`nmy fonts = cmd.exe /k prompt `$G`r`n`r`n[folders]`r`nmy fonts = C:\Windows\Fonts`r`n`r`n[tabs]`r`nopen = c"
+    $now = [IO.File]::ReadAllText("$WorkDir\save.ini")
+    if ($now -ne $want) { return "the settings file is now: [$now]" }
+    if (-not (Test-Images "$WorkDir\save_s1.png" "$WorkDir\save_s2.png")) { return 'a name that is taken was not refused' }
+    if (-not ($r -match '^title: .*C:\\Windows\\Fonts')) { return 'the new profile did not open in its folder: ' + (($r -match '^title') -join ' ') }
+}
+
 $tests['settings: reload'] = {
     $ini = New-Ini 'reload.ini' @('c = cmd.exe /k prompt $G') 'c'
     New-Ini 'reload2.ini' @('c = cmd.exe /k prompt $G', 'two = cmd.exe /k echo two>>ran.txt') 'c' "[colors]`r`nbackground = 102030`r`n[font]`r`nsize = 16`r`n" | Out-Null
     Clear-Ran
-    $reload = '{CTRLSHIFT:84}{SLEEP:300}{END}{UP}{ENTER}{SLEEP:600}'   # the last entry but one
+    $reload = '{CTRLSHIFT:84}{SLEEP:300}{END}{UP}{UP}{ENTER}{SLEEP:600}'   # the last entry but two
     $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}copy /y reload2.ini reload.ini{ENTER}{SLEEP:500}' + $reload + '{SHOT:2}{CTRLSHIFT:84}{SLEEP:300}{DOWN}{ENTER}{SLEEP:1200}' +
          'del reload.ini{ENTER}{SLEEP:500}' + $reload + '{SHOT:3}{ENTER}{SLEEP:300}{SHOT:4}'
     $r = Invoke-Drive 'reload' $ini $t
@@ -475,7 +511,7 @@ $tests['settings: a file that cannot be opened'] = {
 $tests['keys: Ctrl+Shift+F1 shows them and puts them away'] = {
     $f1 = '{CTRLSHIFT:112}{SLEEP:300}'
     $ini = New-Ini 'keys.ini' $menuProfiles 'c'
-    $r = Invoke-Drive 'winf1' $ini ('{CLIENT:1089:595}{SLEEP:500}{SHOT:1}' + $f1 + '{SHOT:2}{WINDOWS:1}' + $f1 + '{SHOT:3}{CLICKPLUS}{SLEEP:200}{END}{ENTER}{SLEEP:300}{SHOT:4}{ESC}{SLEEP:300}{SHOT:5}')
+    $r = Invoke-Drive 'winf1' $ini ('{CLIENT:1089:595}{SLEEP:500}{SHOT:1}' + $f1 + '{SHOT:2}{WINDOWS:1}' + $f1 + '{SHOT:3}{CLICKPLUS}{SLEEP:200}{END}{UP}{ENTER}{SLEEP:300}{SHOT:4}{ESC}{SLEEP:300}{SHOT:5}')
     $script:last = $r
     if (-not ($r -match '^windows1: 1 ')) { return 'the list is not drawn in the window: ' + (($r -match '^windows') -join ' | ') }
     if (-not (Test-Images "$WorkDir\winf1_s1.png" "$WorkDir\winf1_s2.png")) { return 'Ctrl+Shift+F1 drew nothing' }

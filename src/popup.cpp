@@ -82,17 +82,22 @@ PopupLayout Renderer::popup_layout(const PopupState& popup) const {
         buttons_w += widths.back();
     }
     const int inner = std::max({static_cast<int>(text.cx), buttons_w, static_cast<int>(ui_text_size(popup.title, 0.0f).cx),
-                                std::min(28 * u, max_text)});
+                                std::min((popup.input ? 44 : 28) * u, max_text)});
     const int box_w = inner + 2 * pad + 2;
-    const int box_h = 1 + line + gap + static_cast<int>(text.cy) + gap + line + gap + 1;
+    const int box_h = 1 + line + gap + static_cast<int>(text.cy) + gap + (popup.input ? line + gap : 0) + line + gap + 1;
     const int left = std::max(0, (w - box_w) / 2);
     const int top = top_inset_ + std::max(0, (h - top_inset_ - box_h) / 2);
     l.box = RECT{left, top, left + box_w, top + box_h};
     l.title = RECT{left + 1, top + 1, left + box_w - 1, top + 1 + line};
     l.text = RECT{left + 1 + pad, l.title.bottom + gap, left + 1 + pad + inner, l.title.bottom + gap + text.cy};
+    int buttons_y = l.text.bottom + gap;
+    if (popup.input) {
+        l.input = RECT{l.text.left, buttons_y, l.text.right, buttons_y + line};
+        buttons_y += line + gap;
+    }
     int x = left + (box_w - buttons_w) / 2;
     for (int i = 0; i < count; ++i) {
-        l.items.push_back(RECT{x, l.text.bottom + gap, x + widths[static_cast<size_t>(i)], l.text.bottom + gap + line});
+        l.items.push_back(RECT{x, buttons_y, x + widths[static_cast<size_t>(i)], buttons_y + line});
         x += widths[static_cast<size_t>(i)] + u;
     }
     return l;
@@ -160,6 +165,16 @@ void Renderer::draw_popup(const PopupState& popup) {
     box(RECT{l.title.left, l.title.bottom - (popup.error ? 2 : 1), l.title.right, l.title.bottom},
         popup.error ? 0xC42B1C : 0x101010);
     text(popup.text, l.text, 0.0f, 0xD8D8D8, true, false);
+    if (popup.input) {
+        box(l.input, 0x101010);
+        const float x = static_cast<float>(l.input.left + bar_cell_w_);
+        const float y = static_cast<float>(l.input.top);
+        const float w = static_cast<float>(l.input.right - l.input.left - 2 * bar_cell_w_);
+        const float h = static_cast<float>(l.input.bottom - l.input.top);
+        if (popup.fresh) fill(x, y + 4.0f, std::min(w, static_cast<float>(ui_text_size(popup.value, 0.0f).cx)), h - 8.0f, 0x264F78);
+        draw_entry(popup.value, x, y, w, h, 0xFFFFFF);
+        outline(l.input, 0x787878);
+    }
     for (size_t i = 0; i < l.items.size(); ++i) {
         const int  index = static_cast<int>(i);
         const bool hot = index == popup.hot;
@@ -276,8 +291,13 @@ void toggle_keys(App& app) {
 // An entry or a button was picked: the popup goes, then its action runs.
 static void choose(App& app, int index) {
     const PopupAction action = app.popup_action;
+    if (action == PopupAction::SaveProfile && index == 0 && !check_profile_name(app)) return; // it says why not
+    const std::wstring value = app.popup.value;
     close_popup(app);
     switch (action) {
+    case PopupAction::SaveProfile:
+        if (index == 0) save_tab_profile(app, value);
+        break;
     case PopupAction::OpenProfile: choose_profile_menu(app, index); break;
     case PopupAction::CloseWindow:
         if (index == 0) DestroyWindow(app.hwnd);
@@ -289,7 +309,17 @@ static void choose(App& app, int index) {
     if (window_empty(app) && app.popup.kind == PopupKind::None) show_profile_menu(app, true);
 }
 
-void popup_key(App& app, UINT vk, bool ctrl, bool shift) {
+// Typing into a message's field.
+void popup_char(App& app, wchar_t ch) {
+    PopupState& p = app.popup;
+    if (!p.input || ch < 0x20 || ch == 0x7F) return;
+    if (p.fresh) p.value.clear();
+    p.fresh = false;
+    if (p.value.size() < 64) p.value += ch;
+    invalidate_all(app);
+}
+
+void popup_key(App& app, UINT vk, bool ctrl, bool shift, const wchar_t* chars, int char_count) {
     PopupState& p = app.popup;
     const int   count = static_cast<int>(p.items.size());
     const auto  move = [&](int to) {
@@ -325,6 +355,37 @@ void popup_key(App& app, UINT vk, bool ctrl, bool shift) {
             break;
         default: break;
         }
+        return;
+    }
+
+    if (p.input) {
+        switch (vk) {
+        case VK_TAB: move(p.current + (shift ? -1 : 1)); return;
+        case VK_RETURN: choose(app, p.current); return;
+        case VK_ESCAPE: choose(app, count - 1); return;
+        case VK_BACK:
+            if (p.fresh) p.value.clear();
+            if (!p.value.empty()) {
+                p.value.pop_back();
+                if (!p.value.empty() && p.value.back() >= 0xD800 && p.value.back() < 0xDC00) p.value.pop_back();
+            }
+            p.fresh = false;
+            invalidate_all(app);
+            return;
+        case VK_LEFT:
+        case VK_RIGHT:
+        case VK_HOME:
+        case VK_END: // there is no moving about in it: what is there is kept, to go on from its end
+            p.fresh = false;
+            invalidate_all(app);
+            return;
+        default: break;
+        }
+        if (ctrl && vk == 'V' && char_count <= 1) {
+            for (const wchar_t ch : clipboard_line(app.hwnd)) popup_char(app, ch);
+            return;
+        }
+        for (int i = 0; i < char_count; ++i) popup_char(app, chars[i]);
         return;
     }
 

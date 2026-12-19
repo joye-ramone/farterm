@@ -55,7 +55,8 @@ Windows. Windows 10 before 1809 has no ConPTY and cannot run it.
 - Pictures in Far's Quick View panel (with the plugin in `far/plugin/`).
 - Progress of a long job as a line in its tab and on the taskbar button.
 - A new tab starts in the folder the active tab's program is in.
-- The taskbar icon is the icon of the program in the active tab.
+- The taskbar icon is the icon of the program in the active tab, with farterm's
+  own small one in its corner.
 
 ## Building
 
@@ -178,6 +179,36 @@ is the one lit in the menu, so `Ctrl+Shift+T`, `Enter` opens it too. Left out,
 it is the first one. `open = far, cmd` opens those two at start instead of
 showing the menu.
 
+A profile can have a folder to start in, and `cmd.exe /k` runs a `.cmd` file
+before its first prompt; what it sets stays. The developer prompt of Visual
+Studio, for one:
+
+```ini
+[profiles]
+vs  = %comspec% /k "C:\Program Files\Microsoft Visual Studio\18\Professional\Common7\Tools\VsDevCmd.bat"
+ps  = powershell.exe -NoLogo
+
+[folders]
+vs = C:\work\project
+ps = %USERPROFILE%
+```
+
+`%NAME%` is an environment variable, in commands and folders. A `.cmd` file given
+without a path is looked for in the profile's folder. Without a folder a tab starts
+in the one the active tab's program is in, if that is known. Far opens the folders
+its panels had last, wherever it is started; a folder on its command
+line changes that (`"...\Far.exe" C:\work`).
+
+**Save tab as profile** in the menu of the "+" adds the active tab to the file: the
+command line it was started with and the folder it is in, under a name you type.
+Far says which folder it is in. `cmd` does not, unless its prompt does; without
+that the folder is the one the tab was started in. This prompt looks like the
+usual one, and new tabs then open in that folder too:
+
+```ini
+cmd = cmd.exe /k prompt $e]9;9;$P$e\$P$G
+```
+
 The example file lists every key with its default: window size in cells,
 history length, frames and the cursor (below), copy on select, the 16 colours, and
 `confirm_close` in `[tabs]`, which makes closing a window with several tabs
@@ -226,8 +257,8 @@ it.
 - The bar: drag a tab to move it, double-click it to name it, middle-click or
   its cross to close it. The bare part of the bar moves the window; a
   double-click there maximizes it.
-- Click the "+" for a menu: the profiles, then the settings and the list of
-  keys. Click an entry, press its number, or use the arrow keys and `Enter`;
+- Click the "+" for a menu: the profiles, then the settings, the list of keys and
+  saving the tab as a profile. Click an entry, press its number, or use the arrow keys and `Enter`;
   `Esc` or a click elsewhere puts the menu away. `Ctrl+Shift+T` shows the same
   menu in the middle of the window. Right-click the "+" to open the default profile.
 - The strip at the right edge is the scrollbar.
@@ -541,7 +572,7 @@ make farterm call on a server of the sender's choosing.
 | `src/renderer.*` | Direct2D drawing: fonts, the cell grid, the scrollbar, the picture. |
 | `src/bar.cpp` | The title bar: where its parts are and how they are drawn. |
 | `src/popup.cpp` | farterm's own menu and messages: layout, drawing, keys and mouse; the list of keys. |
-| `src/settings.cpp` | `farterm.ini` while farterm runs: opening it, and reloading it into the open window. |
+| `src/settings.cpp` | `farterm.ini` while farterm runs: opening it, reloading it into the open window, saving a tab as a profile. |
 | `src/boxdraw.cpp` | Box and block characters as rectangles, and the looks of frames. |
 | `src/image.*` | Path checks and decoding on the thread pool: WIC, or `src/dds.*` for a DDS file. |
 | `src/dds.*` | The DDS decoder: DirectXTex reads the file, bcdec decodes its blocks on every processor. `src/bcdec_impl.cpp` and `src/directxtex_parts.cpp` are what the two need to be built. |

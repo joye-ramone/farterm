@@ -125,6 +125,8 @@ struct Session {
     uint64_t     id = 0; // tag of this session's window messages
     std::wstring name;   // profile it was opened from: the tab's label until the program sets a title
     bool         empty = false; // no program: the window is open, but nothing has been picked yet
+    std::wstring command; // what it runs...
+    std::wstring dir;     // ...and the folder that was started in, if one was given
     std::wstring custom_name; // the name the user gave the tab; wins over both
     HICON        icon_big = nullptr;   // the icon of the program it was started with, if it has one
     HICON        icon_small = nullptr;
@@ -228,6 +230,7 @@ enum class PopupAction {
     None,        // a message that only tells something
     OpenProfile, // the menu of "+": a profile is opened as a tab, the entries after those are kMenuExtras
     Keys,        // the list of keys
+    SaveProfile, // the first button saves the active tab as a profile, with the name typed
     CloseWindow, // the first button closes the window
 };
 
@@ -297,7 +300,9 @@ struct App {
     std::vector<uint8_t>      paint_rows; // scratch: rows the current WM_PAINT has to draw
     std::vector<std::wstring> titles;     // scratch: tab bar labels
     std::vector<TabProgress>  progress;   // scratch: tab bar progress lines
-    Microsoft::WRL::ComPtr<ITaskbarList3> taskbar; // made when the first progress report arrives
+    Microsoft::WRL::ComPtr<ITaskbarList3> taskbar; // made when there is something to show on the taskbar button
+    UINT       taskbar_message = 0; // the message that says that button is there
+    TabProfile new_profile;         // being saved: what the question about its name is for
 
     uint64_t next_image_id = 0;
     uint64_t next_decode_id = 0;
@@ -367,6 +372,7 @@ void on_mouse_wheel(App& app, WPARAM wp, LPARAM lp);
 void on_drop(App& app, HDROP drop);
 
 // entry.cpp - typing into the title bar: a tab's name, the text to search for
+std::wstring clipboard_line(HWND hwnd);
 void end_entry(App& app, bool keep);
 void start_rename(App& app, int index);
 void start_find(App& app);
@@ -380,7 +386,8 @@ void show_message(App& app, const std::wstring& title, const std::wstring& text,
 void show_start_error(App& app, const std::wstring& command);
 void toggle_keys(App& app);
 void close_popup(App& app);
-void popup_key(App& app, UINT vk, bool ctrl, bool shift);
+void popup_key(App& app, UINT vk, bool ctrl, bool shift, const wchar_t* chars, int char_count);
+void popup_char(App& app, wchar_t ch);
 void popup_mouse(App& app, UINT msg, WPARAM wp, LPARAM lp);
 void popup_pointer_left(App& app);
 
@@ -388,6 +395,9 @@ void popup_pointer_left(App& app);
 void apply_environment(App& app);
 void open_settings(App& app);
 void reload_settings(App& app);
+void ask_profile_name(App& app);
+bool check_profile_name(App& app);
+void save_tab_profile(App& app, const std::wstring& name);
 
 // overlay.cpp - the picture over the cells
 void clear_overlay(App& app, Session& s);
@@ -400,6 +410,7 @@ bool overlay_view(Session& s, OverlayView& view, const uint32_t* palette);
 // tabs.cpp - tabs, the taskbar icon and progress
 const TabProfile* find_profile(const Config& cfg, const std::wstring& name);
 void set_profiles(App& app);
+TabProfile active_tab_profile(App& app);
 const std::wstring& tab_label(const Session& s);
 void move_tab(App& app, int from, int to);
 void update_icon(App& app);
