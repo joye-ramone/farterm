@@ -5,7 +5,7 @@ A small native terminal for Windows, built first of all to run
 PowerShell.
 
 C++20, Win32, Direct2D and DirectWrite for drawing, ConPTY for the console.
-One executable of about 400 KB, statically linked, no installer, no runtime to
+One executable of less than 1 MB, statically linked, no installer, no runtime to
 install.
 
 ## Goal
@@ -31,8 +31,8 @@ That sets the priorities:
 - **Its own look everywhere.** The window has no Win32 caption; the bar with the
   tabs and the window buttons, the menu and the messages are drawn by farterm
   in one flat style.
-- **Small.** No frameworks; the third-party code is libvterm and, for DDS
-  textures, a part of DirectXTex and bcdec.
+- **Small.** No frameworks; the third-party code is libvterm, for DDS textures
+  a part of DirectXTex and bcdec, and for updates ghupdate.
 
 It is developed and tested on Windows 11 with the console host that ships with
 Windows. Windows 10 before 1809 has no ConPTY and cannot run it.
@@ -281,6 +281,30 @@ text it is on. A program that asks for a bar or an underline, as some editors
 do while text is typed in, gets that. In a window without the keyboard every
 look is the same thin gray frame.
 
+### Updates
+
+farterm can look for a new version of itself on GitHub. It asks once whether to
+do that every day, as soon as there is a settings file to keep the answer in;
+`check = yes` or `no` in `[update]` changes it later. **Check for updates** in the
+menu of the "+" looks at any time, whatever the setting.
+
+When the daily check finds a new version, a line in the top right corner says
+so. It takes no keys, and the tab goes on beside it; its cross puts it away until
+the next day's check. **Update** downloads the new version, compares it with the
+checksum GitHub has for it, and puts it in place of `farterm.exe` and, if it is
+there, `fbox.exe`; it runs from the next start, and the open windows go on with
+the old one. Nothing is installed without that button. The old files stay beside
+the new ones as `*.old` until farterm is started again.
+
+- The Far plugin is not updated: copy it from the release's zip.
+- Where farterm's folder cannot be written to (below `Program Files`, for example)
+  the button opens the release's page instead.
+- A check sends nothing but the request itself: GitHub sees the computer's address
+  and the name `farterm`. Without a yes to the question, or a click on the menu
+  entry, farterm never uses the network itself.
+- The programs are not signed. What protects an update is HTTPS and the checksum,
+  both GitHub's; they do not help if the GitHub account itself is taken over.
+
 ### Keys
 
 Every key goes to the program in the tab, except these:
@@ -288,7 +312,7 @@ Every key goes to the program in the tab, except these:
 | Key | What it does |
 | --- | --- |
 | `Ctrl+Shift+F1` | farterm's version and a list of these keys, and those of the picture view; again, or `Esc`, puts it away |
-| `Ctrl+Shift+T` / `Ctrl+Shift+W` | the menu of the "+" (profiles, settings, keys, font) / close tab |
+| `Ctrl+Shift+T` / `Ctrl+Shift+W` | the menu of the "+" (profiles, settings, keys, font, updates) / close tab |
 | `Ctrl+Shift+PgDn` / `Ctrl+Shift+PgUp`, `Ctrl+Shift`+wheel down / up | next / previous tab |
 | `Ctrl+Shift+R` | name the tab (`Enter` keeps the name, `Esc` does not; an empty name gives the tab its own title back) |
 | `Ctrl+Shift+F` | search: type the text; `Enter` or `F3` goes to the match before, `Shift+Enter` or `Shift+F3` to the one after, `Esc` ends |
@@ -318,8 +342,8 @@ it.
 - The bar: drag a tab to move it, double-click it to name it, middle-click or
   its cross to close it. The bare part of the bar moves the window; a
   double-click there maximizes it.
-- Click the "+" for a menu: the profiles, then the settings, the list of keys and
-  the font and saving the tab as a profile. Click an entry, press its number, or use the arrow keys and `Enter`;
+- Click the "+" for a menu: the profiles, then the settings, the list of keys,
+  the font, the check for updates and saving the tab as a profile. Click an entry, press its number, or use the arrow keys and `Enter`;
   `Esc` or a click elsewhere puts the menu away. `Ctrl+Shift+T` shows the same
   menu in the middle of the window. Right-click the "+" to open the default profile.
 - The strip at the right edge is the scrollbar.
@@ -651,7 +675,9 @@ make farterm call on a server of the sender's choosing.
 | `src/renderer.*` | Direct2D drawing: fonts, the cell grid, the scrollbar, the picture. |
 | `src/bar.cpp` | The title bar: where its parts are and how they are drawn. |
 | `src/popup.cpp` | farterm's own menu and messages: layout, drawing, keys and mouse; the list of keys. |
+| `src/notice.cpp` | The line in the corner that says something nobody asked for: layout, drawing and mouse. |
 | `src/settings.cpp` | `farterm.ini` while farterm runs: opening it, reloading it into the open window, saving a tab as a profile. |
+| `src/updates.cpp` | Looking for a newer version and installing it: what is asked and shown. `third_party/ghupdate` does the rest. |
 | `src/boxdraw.cpp` | Box and block characters as rectangles, and the looks of frames. |
 | `src/image.*` | Path checks and decoding on the thread pool: WIC, or `src/dds.*` for a DDS file. |
 | `src/dds.*` | The DDS decoder: DirectXTex reads the file, bcdec decodes its blocks on every processor. `src/bcdec_impl.cpp` and `src/directxtex_parts.cpp` are what the two need to be built. |
@@ -664,6 +690,7 @@ make farterm call on a server of the sender's choosing.
 | `third_party/libvterm` | libvterm 0.3.3 with a few fixes, listed in its `VERSION.txt` (MIT licence). |
 | `third_party/DirectXTex` | The part of Microsoft's DirectXTex that reads DDS files, unmodified (MIT licence). |
 | `third_party/bcdec` | bcdec, the block decoder, one header, unmodified (MIT licence or the Unlicense). |
+| `third_party/ghupdate` | ghupdate, which finds, downloads and installs a release from GitHub, unmodified (MIT licence). |
 
 Some points that are not obvious from the code layout:
 
@@ -723,6 +750,6 @@ summary of draw and key-to-frame times there when the window closes.
 farterm is under the MIT licence; see [LICENSE](LICENSE). The bundled libvterm
 has its own, also MIT, in `third_party/libvterm/LICENSE`; so has the part of
 DirectXTex, in `third_party/DirectXTex/LICENSE`. bcdec is under the MIT licence
-or the Unlicense (`third_party/bcdec/LICENSE`). The release zip has the three
-texts in `licenses`. The patch in
+or the Unlicense (`third_party/bcdec/LICENSE`), ghupdate under the MIT licence
+(`third_party/ghupdate/LICENSE`). The release zip has the four texts in `licenses`. The patch in
 `far/patch/` is a change to Far Manager's source and falls under Far's licence.

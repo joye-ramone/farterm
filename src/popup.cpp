@@ -387,6 +387,11 @@ static void choose(App& app, int index) {
     case PopupAction::CloseWindow:
         if (index == 0) DestroyWindow(app.hwnd);
         break;
+    case PopupAction::UpdateCheck: update_check_answered(app, index == 0); break;
+    case PopupAction::UpdateOffer:
+        if (index == 0) update_accepted(app, false);
+        break;
+    case PopupAction::UpdateWait:
     case PopupAction::Keys:
     case PopupAction::None: break;
     }

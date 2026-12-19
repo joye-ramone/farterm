@@ -92,8 +92,10 @@ operating it.
 ```
 
 The attribution line and the privacy sentence are SignPath's required wording;
-keep them as they are. The workflow adds the attribution, with a link to this
-section, to the notes of each signed release, which is the download page.
+keep them as they are. The check for updates keeps to the sentence: it is made
+only after a yes to farterm's question or from the menu. The workflow adds the
+attribution, with a link to this section, to the notes of each signed release,
+which is the download page.
 
 ## The application form
 

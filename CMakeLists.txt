@@ -100,11 +100,14 @@ add_executable(farterm WIN32
     src/settings.cpp
     src/bar.cpp
     src/popup.cpp
+    src/notice.cpp
     src/boxdraw.cpp
+    src/updates.cpp
+    third_party/ghupdate/update.cpp # vendored, unmodified; see its VERSION.txt
     src/farterm.rc
 )
 # The resource compiler looks for version.h and farterm.ico along these.
-target_include_directories(farterm PRIVATE ${CMAKE_BINARY_DIR}/generated ${CMAKE_SOURCE_DIR}/src)
+target_include_directories(farterm PRIVATE ${CMAKE_BINARY_DIR}/generated ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/third_party)
 target_compile_definitions(farterm PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _HAS_EXCEPTIONS=0
 )

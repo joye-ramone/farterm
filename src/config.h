@@ -24,6 +24,9 @@ enum class FrameLines {
     Bold,  // every line twice as thick
 };
 
+// Whether a newer version is looked for once a day. Until the file says so or not, farterm asks.
+enum class UpdateCheck { Ask, Yes, No };
+
 // Settings read from farterm.ini (see farterm.example.ini for every key).
 struct Config {
     std::wstring    font_family;           // empty = built-in list (Cascadia Mono, Consolas, Courier New)
@@ -46,6 +49,7 @@ struct Config {
     std::wstring    command;               // what a tab runs; empty = %COMSPEC%
     bool            far_view = true;       // [far] view: F3 on a picture in Far shows it (the plugin does)
     int             far_view_pause = 200;  // [far] view_pause: in an archive, how long the keys rest before the picture is taken out, ms
+    UpdateCheck     update_check = UpdateCheck::Ask; // [update] check
 
     std::vector<TabProfile>   profiles;    // [profiles], in file order
     std::vector<std::wstring> open;        // [tabs] open: profiles opened at start; none = the menu of them
@@ -67,3 +71,5 @@ std::wstring expand_variables(const std::wstring& text);
 bool save_profile(const TabProfile& profile);
 // The same for the font: its lines in [font] get these values. Without a family only the size.
 bool save_font(const std::wstring& family, float pt);
+// And for the answer to whether to look for updates.
+bool save_update_check(bool yes);

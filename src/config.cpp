@@ -237,6 +237,9 @@ void apply(Config& cfg, const std::wstring& section, const std::wstring& name, c
             parse_bool(value, cfg.far_view);
         else if (key == L"view_pause")
             parse_int(value, 0, 2000, cfg.far_view_pause);
+    } else if (section == L"update") {
+        bool yes = false;
+        if (key == L"check" && parse_bool(value, yes)) cfg.update_check = yes ? UpdateCheck::Yes : UpdateCheck::No;
     }
 }
 
@@ -319,7 +322,7 @@ static void put_line(std::string& file, const std::string& section, const std::s
             }
         }
         if (current == section) at = eol;
-        if (current == after) at_after = eol;
+        if (!after.empty() && current == after) at_after = eol;
     }
     if (old != std::string::npos) {
         file.replace(old, old_end - old, line);
@@ -374,4 +377,12 @@ bool save_font(const std::wstring& family, float pt) {
     if (!family.empty()) put_line(bytes, "font", "", "family = " + to_utf8(family), "family");
     put_line(bytes, "font", "", size, "size");
     return bytes == before || write_bytes(path, bytes);
+}
+
+bool save_update_check(bool yes) {
+    const std::wstring path = config_path();
+    std::string        bytes;
+    if (!read_for_change(path, bytes)) return false;
+    put_line(bytes, "update", "", yes ? "check = yes" : "check = no", "check");
+    return write_bytes(path, bytes);
 }

@@ -106,6 +106,24 @@ struct PopupLayout {
     int               line_y = 0;  // menu only: the line between its two parts, 0 = none
 };
 
+// A line in the top right corner of the grid, with a button and a cross (notice.cpp).
+enum class NoticePart { None, Text, Button, Close };
+struct Notice {
+    std::wstring text;
+    std::wstring button;        // empty: there is none
+    bool         error = false; // it reports a failure
+    NoticePart   hot = NoticePart::None; // under the pointer...
+    NoticePart   pressed = NoticePart::None;
+};
+
+// Where its parts are, in client pixels. A button that is not there has no width.
+struct NoticeLayout {
+    RECT box{};
+    RECT text{};
+    RECT button{};
+    RECT close{};
+};
+
 // Everything about one frame that is not the terminal's own state.
 struct FrameInfo {
     bool               focused = false;
@@ -145,6 +163,7 @@ struct FrameInfo {
 
     // The menu or message over the grid. Only full frames draw it.
     const PopupState* popup = nullptr;
+    const Notice*     notice = nullptr; // under it, in every frame
 };
 
 // Direct2D / DirectWrite cell-grid renderer bound to one HWND.
@@ -199,6 +218,7 @@ public:
     BarHit bar_at(int x, int y, int count, int first, bool find) const;
 
     PopupLayout popup_layout(const PopupState& popup) const;
+    NoticeLayout notice_layout(const Notice& notice) const;
 
     // The scrollbar is a strip at the right edge, beside the grid.
     int  scrollbar_width() const;
@@ -241,6 +261,7 @@ private:
     void   draw_scrollbar(const Terminal& term, const FrameInfo& frame, int dim);
     void   close_box(const BarLayout& l, int slot, int& x, int& y, int& size) const;
     void   draw_popup(const PopupState& popup);
+    void   draw_notice(const Notice& notice);
     // Text in the bar's font. A width of 0 means one line of any length.
     Microsoft::WRL::ComPtr<IDWriteTextLayout> ui_text(const std::wstring& text, float width, float height, bool wrap,
                                                       bool centred) const;

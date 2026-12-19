@@ -55,6 +55,11 @@ Things to know before running it:
 `ui/drive.ps1` is the part that drives one window; its header lists the
 commands a test can use. `ui/imgdiff.ps1` compares two screenshots.
 
+A settings file made for a test says `check = no` in `[update]`: without it farterm
+asks its question about updates first. No test uses the network; installing an
+update is tried by hand, with a build marked as an older version
+(`-DFARTERM_VERSION=0.1.5`, in a build folder of its own).
+
 The menu and message tests also count the program's windows: farterm draws
 those itself, so there must be one. A Windows menu or message box would be a
 second one, and would wait for a real key.

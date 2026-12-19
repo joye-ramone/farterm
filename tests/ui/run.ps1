@@ -34,7 +34,7 @@ function Write-File([string]$Name, [string]$Text) { [IO.File]::WriteAllText("$Wo
 # A configuration file: the profiles (name = command line) and the tabs opened at start.
 function New-Ini([string]$Name, [string[]]$Profiles, [string]$Open, [string]$Tabs = '') {
     $first = ($Profiles[0] -split '=')[0].Trim()
-    Write-File $Name ("[window]`r`ndim = 0`r`n[cursor]`r`nblink = no`r`n[profiles]`r`n" + ($Profiles -join "`r`n") + "`r`n[tabs]`r`nopen = $Open`r`nnew = $first`r`n$Tabs`r`n")
+    Write-File $Name ("[update]`r`ncheck = no`r`n[window]`r`ndim = 0`r`n[cursor]`r`nblink = no`r`n[profiles]`r`n" + ($Profiles -join "`r`n") + "`r`n[tabs]`r`nopen = $Open`r`nnew = $first`r`n$Tabs`r`n")
     "$WorkDir\$Name"
 }
 
@@ -219,7 +219,7 @@ $tests['frame looks'] = {
     $bad = @()
     foreach ($lines in $cases.Keys) { foreach ($corners in 'square', 'round') {
         $look = "${lines}_$corners"
-        Write-File 'frames.ini' "[window]`r`ndim = 0`r`n[cursor]`r`nblink = no`r`n[frames]`r`nlines = $lines`r`ncorners = $corners`r`n"
+        Write-File 'frames.ini' "[update]`r`ncheck = no`r`n[window]`r`ndim = 0`r`n[cursor]`r`nblink = no`r`n[frames]`r`nlines = $lines`r`ncorners = $corners`r`n"
         $script:last += Invoke-Drive "frames_$look" "$WorkDir\frames.ini" '{SHOT:1}{ENTER}' -ChildArgs "cmd.exe /d /c `"$WorkDir\frames.cmd`""
         $bmp = New-Object Drawing.Bitmap "$WorkDir\frames_${look}_s1.png"
         $lit = New-Object 'bool[,]' 108, 95   # twelve cells by five, of 9 x 19 pixels
@@ -259,7 +259,7 @@ $tests['cursor looks'] = {
     $bad = @()
     foreach ($look in $cases.Keys) {
         $ini = "$WorkDir\cursor.ini"
-        Write-File 'cursor.ini' "[window]`r`ndim = 0`r`n[cursor]`r`nblink = no`r`nlook = $look`r`ncolor = #FF8000`r`n"   # 'none' is no look: the block stays
+        Write-File 'cursor.ini' "[update]`r`ncheck = no`r`n[window]`r`ndim = 0`r`n[cursor]`r`nblink = no`r`nlook = $look`r`ncolor = #FF8000`r`n"   # 'none' is no look: the block stays
         $script:last += Invoke-Drive "cursor_$look" $ini "{FOCUS:1}{SHOT:1}{ENTER}{SLEEP:500}{SHOT:2}{ENTER}{SLEEP:500}{SHOT:3}{FOCUS:0}{SHOT:4}{ENTER}" -ChildArgs "cmd.exe /d /c `"$WorkDir\cursor.cmd`""
         $n = foreach ($i in 1..4) {
             $bmp = New-Object Drawing.Bitmap "$WorkDir\cursor_${look}_s$i.png"; $full = 0; $tint = 0; $dark = 0
@@ -429,7 +429,7 @@ $tests['tabs: Ctrl+Shift+wheel goes through them'] = {
 
 $tests['font: the size the wheel gives is saved'] = {
     # In its own line of the file, and nothing else in it changes.
-    $before = "; mine`r`n[font]`r`n;size = 20`r`nfamily = Consolas`r`n  Size=12`r`n; note`r`n[window]`r`ndim = 0`r`n[cursor]`r`nblink = no`r`n[profiles]`r`nc = cmd.exe /k prompt `$G`r`n[tabs]`r`nopen = c"
+    $before = "; mine`r`n[update]`r`ncheck = no`r`n[font]`r`n;size = 20`r`nfamily = Consolas`r`n  Size=12`r`n; note`r`n[window]`r`ndim = 0`r`n[cursor]`r`nblink = no`r`n[profiles]`r`nc = cmd.exe /k prompt `$G`r`n[tabs]`r`nopen = c"
     Write-File 'font.ini' $before
     $r = Invoke-Drive 'fontwheel' "$WorkDir\font.ini" '{ZOOMIN:3}{ZOOMOUT:1}{SLEEP:1400}{SHOT:1}{ZOOMIN:1}{CLOSE}'   # the last notch just before the window goes
     $script:last = $r
@@ -440,7 +440,7 @@ $tests['font: the size the wheel gives is saved'] = {
 $tests['font: the list shows each one, Esc goes back, Enter saves'] = {
     $ini = New-Ini 'font.ini' @('c = cmd.exe /k prompt $G') 'c'
     $before = [IO.File]::ReadAllText($ini)
-    $list = '{CTRLSHIFT:84}{SLEEP:300}{END}{UP}{ENTER}{SLEEP:700}'
+    $list = '{CTRLSHIFT:84}{SLEEP:300}{END}{UP}{UP}{ENTER}{SLEEP:700}'
     $r = Invoke-Drive 'font1' $ini ('{COMESBACK:1}{BOUNDS:1}{SHOT:1}' + $list + '{SHOT:2}{HOME}{SLEEP:300}{RIGHT}{RIGHT}{RIGHT}{SLEEP:300}{SHOT:3}{BOUNDS:2}{ESC}{SLEEP:400}{SHOT:4}{BOUNDS:3}' + $list + '{RIGHT}{RIGHT}{RIGHT}{SLEEP:200}{COMESBACK:2}{MINIMIZE}{ESC}{SLEEP:300}{COMESBACK:3}')
     $script:last = $r
     $b = $r | Where-Object { $_ -match '^bounds\d: (.*)$' } | ForEach-Object { $Matches[1] }
@@ -558,8 +558,8 @@ $tests['menu: the default profile, by a right-click on "+" and by Enter'] = {
 
 $tests['menu: a number picks an entry'] = {
     $ini = New-Ini 'menu.ini' $menuProfiles 'c'
-    Clear-Ran   # 2 in the menu of "+", 2 on the number pad in that of Ctrl+Shift+T; 9 is no entry, and the menu stays for the 2 after it
-    $r = Invoke-Drive 'menunumber' $ini '{CLIENT:1089:595}{SLEEP:500}{CLICKPLUS}{SLEEP:300}2{SLEEP:1000}{CTRLSHIFT:84}{SLEEP:300}{SHOT:1}{VK:98}{SLEEP:1000}{CTRLSHIFT:84}{SLEEP:300}92{SLEEP:1000}'
+    Clear-Ran   # 2 in the menu of "+", 2 on the number pad in that of Ctrl+Shift+T; 0, the tenth, is no entry, and the menu stays for the 2 after it
+    $r = Invoke-Drive 'menunumber' $ini '{CLIENT:1089:595}{SLEEP:500}{CLICKPLUS}{SLEEP:300}2{SLEEP:1000}{CTRLSHIFT:84}{SLEEP:300}{SHOT:1}{VK:98}{SLEEP:1000}{CTRLSHIFT:84}{SLEEP:300}02{SLEEP:1000}'
     $script:last = $r
     if ((Get-Ran) -ne 3) { return "the second profile was opened $(Get-Ran) times, expected 3" }
 }
@@ -619,14 +619,14 @@ $tests['profile: its folder, and a .cmd file run in it'] = {
 
 $tests['profile: a tab saved as one'] = {
     # The folder is the one the program in the tab said it is in. Comments stay, and so does the rest of the file.
-    $before = "; my settings`r`n[cursor]`r`nblink = no`r`n[profiles]`r`nc = cmd.exe /k prompt `$G`r`n; a note`r`n`r`n[tabs]`r`nopen = c"
+    $before = "; my settings`r`n[update]`r`ncheck = no`r`n[cursor]`r`nblink = no`r`n[profiles]`r`nc = cmd.exe /k prompt `$G`r`n; a note`r`n`r`n[tabs]`r`nopen = c"
     Write-File 'save.ini' $before
     $dialog = '{CTRLSHIFT:84}{SLEEP:300}{END}{ENTER}{SLEEP:300}'
     $t = '{CLIENT:1089:595}{SLEEP:500}.\uri.cmd{ENTER}{SLEEP:500}' + $dialog + '{SHOT:1}c{ENTER}{SLEEP:200}{SHOT:2}{BACK}my fonts{ENTER}{SLEEP:500}{SHOT:3}' +   # "c" is taken
          $dialog + 'no{ESC}{SLEEP:300}{CTRLSHIFT:84}{SLEEP:300}2{SLEEP:1200}title %cd%{ENTER}{SLEEP:500}'
     $r = Invoke-Drive 'save' "$WorkDir\save.ini" $t
     $script:last = $r
-    $want = "; my settings`r`n[cursor]`r`nblink = no`r`n[profiles]`r`nc = cmd.exe /k prompt `$G`r`n; a note`r`nmy fonts = cmd.exe /k prompt `$G`r`n`r`n[folders]`r`nmy fonts = C:\Windows\Fonts`r`n`r`n[tabs]`r`nopen = c"
+    $want = "; my settings`r`n[update]`r`ncheck = no`r`n[cursor]`r`nblink = no`r`n[profiles]`r`nc = cmd.exe /k prompt `$G`r`n; a note`r`nmy fonts = cmd.exe /k prompt `$G`r`n`r`n[folders]`r`nmy fonts = C:\Windows\Fonts`r`n`r`n[tabs]`r`nopen = c"
     $now = [IO.File]::ReadAllText("$WorkDir\save.ini")
     if ($now -ne $want) { return "the settings file is now: [$now]" }
     if (-not (Test-Images "$WorkDir\save_s1.png" "$WorkDir\save_s2.png")) { return 'a name that is taken was not refused' }
@@ -637,7 +637,7 @@ $tests['settings: reload'] = {
     $ini = New-Ini 'reload.ini' @('c = cmd.exe /k prompt $G') 'c'
     New-Ini 'reload2.ini' @('c = cmd.exe /k prompt $G', 'two = cmd.exe /k echo two>>ran.txt') 'c' "[colors]`r`nbackground = 102030`r`n[font]`r`nsize = 16`r`n" | Out-Null
     Clear-Ran
-    $reload = '{CTRLSHIFT:84}{SLEEP:300}{END}{UP}{UP}{UP}{ENTER}{SLEEP:600}'   # the last entry but three
+    $reload = '{CTRLSHIFT:84}{SLEEP:300}{END}{UP}{UP}{UP}{UP}{ENTER}{SLEEP:600}'   # the last entry but four
     $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}copy /y reload2.ini reload.ini{ENTER}{SLEEP:500}' + $reload + '{SHOT:2}{CTRLSHIFT:84}{SLEEP:300}{DOWN}{ENTER}{SLEEP:1200}' +
          'del reload.ini{ENTER}{SLEEP:500}' + $reload + '{SHOT:3}{ENTER}{SLEEP:300}{SHOT:4}'
     $r = Invoke-Drive 'reload' $ini $t
@@ -665,7 +665,7 @@ $tests['settings: a file that cannot be opened'] = {
 $tests['keys: Ctrl+Shift+F1 shows them and puts them away'] = {
     $f1 = '{CTRLSHIFT:112}{SLEEP:300}'
     $ini = New-Ini 'keys.ini' $menuProfiles 'c'
-    $r = Invoke-Drive 'winf1' $ini ('{CLIENT:1089:595}{SLEEP:500}{SHOT:1}' + $f1 + '{SHOT:2}{WINDOWS:1}' + $f1 + '{SHOT:3}{CLICKPLUS}{SLEEP:200}{END}{UP}{UP}{ENTER}{SLEEP:300}{SHOT:4}{ESC}{SLEEP:300}{SHOT:5}')
+    $r = Invoke-Drive 'winf1' $ini ('{CLIENT:1089:595}{SLEEP:500}{SHOT:1}' + $f1 + '{SHOT:2}{WINDOWS:1}' + $f1 + '{SHOT:3}{CLICKPLUS}{SLEEP:200}{END}{UP}{UP}{UP}{ENTER}{SLEEP:300}{SHOT:4}{ESC}{SLEEP:300}{SHOT:5}')
     $script:last = $r
     if (-not ($r -match '^windows1: 1 ')) { return 'the list is not drawn in the window: ' + (($r -match '^windows') -join ' | ') }
     if (-not (Test-Images "$WorkDir\winf1_s1.png" "$WorkDir\winf1_s2.png")) { return 'Ctrl+Shift+F1 drew nothing' }
@@ -679,6 +679,27 @@ $tests['keys: Ctrl+Shift+F1 shows them and puts them away'] = {
     if (-not (Test-Images "$WorkDir\winf1start_s1.png" "$WorkDir\winf1start_s2.png")) { return 'Ctrl+Shift+F1 drew nothing in the empty window' }
     $bad = Test-Images "$WorkDir\winf1start_s1.png" "$WorkDir\winf1start_s3.png"
     if ($bad) { return "the menu did not come back: $bad" }
+}
+
+$tests['updates: asked about once, and No is kept'] = {
+    # Never answered with Yes here: that would ask GitHub.
+    foreach ($open in 'c', '') {   # over a tab, and over the menu of an empty window, which then comes back
+        $ini = New-Ini 'ask.ini' $menuProfiles $open
+        $asks = [IO.File]::ReadAllText($ini).Replace("[update]`r`ncheck = no`r`n", "; mine`r`n")
+        $r = Invoke-Drive 'asknot' $ini '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}'
+        Write-File 'ask.ini' $asks
+        $r += Invoke-Drive 'ask' $ini '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}{WINDOWS:1}{VK:78}{SLEEP:400}{SHOT:2}'
+        $now = [IO.File]::ReadAllText($ini)
+        $r += Invoke-Drive 'ask2' $ini '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}'
+        $script:last = $r
+        if (-not ($r -match '^windows1: 1 ')) { return 'the question is not drawn in the window: ' + (($r -match '^windows') -join ' | ') }
+        if (-not (Test-Images "$WorkDir\asknot_s1.png" "$WorkDir\ask_s1.png")) { return 'no question was drawn' }
+        if ($now -ne ($asks + "`r`n[update]`r`ncheck = no`r`n")) { return "the settings file is now: [$now]" }
+        foreach ($shot in 'ask_s2', 'ask2_s1') {
+            $bad = Test-Images "$WorkDir\asknot_s1.png" "$WorkDir\$shot.png"
+            if ($bad) { return "something is left of the question: $bad" }
+        }
+    }
 }
 
 $tests['message: a program that cannot start'] = {

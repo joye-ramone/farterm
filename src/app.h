@@ -13,6 +13,8 @@
 #include "terminal.h"
 #include "zoom.h"
 
+#include <ghupdate/update.h>
+
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
@@ -32,11 +34,13 @@ inline constexpr UINT  kMsgChildExit = WM_APP + 2;    // lParam = session id
 inline constexpr UINT  kMsgImageDecoded = WM_APP + 3; // lParam = DecodedImage*
 inline constexpr UINT  kMsgOutputEnd = WM_APP + 5;    // lParam = session id: the program has ended and all it wrote is here
 inline constexpr UINT  kMsgKeepKeyboard = WM_APP + 4; // the focus left the window: is it still the one in front?
+inline constexpr UINT  kMsgUpdate = WM_APP + 6;       // a check for updates or an installation is done
 inline constexpr UINT_PTR kSettleTimer = 1;
 inline constexpr UINT_PTR kBlinkTimer = 2;
 inline constexpr UINT_PTR kConsoleAdoptTimer = 3; // a new tab's console window is looked for
 inline constexpr UINT_PTR kConsoleChildTimer = 4; // a program has a window of its own in a console window
 inline constexpr UINT_PTR kFontSaveTimer = 5;     // the wheel has come to rest: the size goes into the settings
+inline constexpr UINT_PTR kUpdateTimer = 6;       // a daily check may be due
 inline constexpr UINT     kFontSaveMs = 1000;
 inline constexpr UINT     kSettleTickMs = 20;
 inline constexpr ULONGLONG kSettleQuietMs = 60;  // output must be quiet this long before the image is pinned
@@ -239,6 +243,9 @@ enum class PopupAction {
     Paste,       // the first button pastes App::paste_text
     SaveProfile, // the first button saves the active tab as a profile, with the name typed
     CloseWindow, // the first button closes the window
+    UpdateCheck, // the first button has farterm look for a new version once a day, the second has it not do so
+    UpdateWait,  // GitHub is being asked, or the new version downloaded: the answer takes this message's place
+    UpdateOffer, // the first button installs the new version, or opens its page
 };
 
 // What is being typed into the title bar, if anything. While it is, the
@@ -311,6 +318,11 @@ struct App {
     uint64_t     match_row1 = 0;
     int          match_col0 = 0;
     int          match_col1 = 0;
+
+    std::unique_ptr<ghupdate::Updater> updater; // not in a box
+    bool      updating = false;     // it is installing, not checking
+    bool      update_tried = false; // the last thing it did was an installation
+    Notice    notice;               // in the corner of the grid; no text: there is none
 
     UINT blink_ms = 0;    // half period of the cursor blink; 0 = steady
     bool blink_on = true; // the cursor is in its visible half
@@ -426,6 +438,20 @@ void keep_font_size(App& app);
 void ask_profile_name(App& app);
 bool check_profile_name(App& app);
 void save_tab_profile(App& app, const std::wstring& name);
+
+// updates.cpp - newer versions of farterm
+void start_updates(App& app);
+void update_check_answered(App& app, bool yes);
+void check_for_updates(App& app);
+void on_update(App& app);
+void on_update_timer(App& app);
+void update_accepted(App& app, bool from_notice);
+void update_notice_clicked(App& app);
+
+// notice.cpp - the line in the corner that waits to be clicked
+void show_notice(App& app, const std::wstring& text, const std::wstring& button, bool error);
+void set_notice_state(App& app, NoticePart hot, NoticePart pressed);
+bool notice_mouse(App& app, UINT msg, LPARAM lp);
 
 // overlay.cpp - the picture over the cells
 void clear_overlay(App& app, Session& s);

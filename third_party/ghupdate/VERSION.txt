@@ -1,0 +1,3 @@
+ghupdate @ 64809a4034e6c4f10616af3eacb2ef6093af9f23 (update.h, update.cpp), unmodified
+
+The licence is MIT: LICENSE here.

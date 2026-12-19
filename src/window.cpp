@@ -425,6 +425,7 @@ static void on_paint(App& app) {
     }
     frame.draw_bar = bar;
     frame.popup = app.popup.kind != PopupKind::None ? &app.popup : nullptr;
+    frame.notice = app.notice.text.empty() ? nullptr : &app.notice;
     app.renderer.paint(s.term, frame);
     EndPaint(app.hwnd, &ps);
 
@@ -610,6 +611,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_NCLBUTTONDOWN)
         keep_keyboard(*app);
 
+    if (msg >= WM_MOUSEFIRST && msg <= WM_MBUTTONDBLCLK && notice_mouse(*app, msg, lp)) return 0;
+    if (msg == WM_MOUSELEAVE) set_notice_state(*app, NoticePart::None, app->notice.pressed);
+    if (msg == WM_CAPTURECHANGED && reinterpret_cast<HWND>(lp) != hwnd)
+        set_notice_state(*app, app->notice.hot, NoticePart::None);
+
     // A menu or a message is up: the mouse in the window is its own and typing
     // goes nowhere. The window can still be moved, sized, minimized and closed.
     if (app->popup.kind != PopupKind::None) {
@@ -717,6 +723,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         set_focused(*app, GetFocus() == hwnd);
         return 0;
 
+    case kMsgUpdate:
+        on_update(*app);
+        return 0;
+
     case WM_TIMER:
         if (wp == kSettleTimer) {
             bool waiting = false;
@@ -731,6 +741,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             keep_font_size(*app);
         } else if (wp == kConsoleChildTimer) {
             track_console_children(*app);
+        } else if (wp == kUpdateTimer) {
+            on_update_timer(*app);
         }
         return 0;
 
@@ -917,6 +929,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         app->perf.write();
         keep_font_size(*app);
         app->ready = false;
+        app->updater.reset(); // waits for files that are being renamed at this moment, not for the network
         RemovePropW(hwnd, L"farterm.far");
         for (const auto& tab : app->tabs) release_console_window(*tab);
         for (auto& tab : app->tabs) end_session(*app, std::move(tab)); // ends every child

@@ -701,6 +701,9 @@ void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
     // The bar over the top of the grid: after the rows it covers, in full frames only.
     if (has_bar && bar_over_ && !only_rows) draw_bar(frame.bar, focused);
 
+    // The rows under it may just have been drawn. It covers what it lies on, so once more does no harm.
+    if (frame.notice) draw_notice(*frame.notice);
+
     // Over everything else. Not in a frame of a few rows: a message dims what is
     // under it, and dimming twice what an earlier frame left would darken it more.
     if (frame.popup && frame.popup->kind != PopupKind::None && !only_rows) draw_popup(*frame.popup);
