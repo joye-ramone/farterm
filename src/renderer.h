@@ -1,5 +1,6 @@
 #pragma once
 
+#include "config.h"
 #include "terminal.h"
 #include "zoom.h"
 
@@ -74,11 +75,13 @@ enum class PopupKind { None, Menu, Message };
 
 struct PopupState {
     PopupKind                 kind = PopupKind::None;
-    std::vector<std::wstring> items;         // the menu's entries, or the message's buttons
+    std::vector<std::wstring> items;         // the menu's entries ("text\tkey": the key is at the right), or the message's buttons
     std::wstring              title;         // message only
     std::wstring              text;          // message only; may have several lines
     bool                      error = false; // message only: it reports a failure
-    int                       x = 0;         // menu only: its top left corner, where it fits
+    int                       split = 0;     // menu only: a line is drawn above this entry (0 = none)
+    bool                      centred = false; // menu only: in the middle of the window...
+    int                       x = 0;         // ...or with its top left corner here, where it fits
     int                       y = 0;
     int                       current = 0;   // the entry or button the keyboard is on
     int                       hot = -1;      // message only: the button under the pointer...
@@ -97,6 +100,9 @@ struct PopupLayout {
 struct FrameInfo {
     bool               focused = false;
     bool               cursor_on = true;    // false in the dark half of a blink
+    CursorLook         cursor_look = CursorLook::Block; // these three: see Config
+    bool               cursor_colored = false;
+    uint32_t           cursor_color = 0;
     const OverlayView* overlay = nullptr;
     // One byte per row: limits the work to the flagged rows and keeps the rest of
     // the previous frame. Null, or a target with nothing to keep yet, draws everything.
@@ -139,8 +145,13 @@ public:
     // `family` is tried first; the built-in list of monospace fonts follows.
     bool init(HWND hwnd, const std::wstring& family, float font_pt, UINT dpi);
     bool set_dpi(UINT dpi);
-    bool set_font_pt(float font_pt);
+    bool set_font(const std::wstring& family, float font_pt);
+    const std::wstring& font_family() const { return family_; }
     float font_pt() const { return font_pt_; }
+    void set_frames(FrameLines lines, bool round) {
+        frame_lines_ = lines;
+        frame_round_ = round;
+    }
     void resize(UINT width, UINT height);
     void paint(const Terminal& term, const FrameInfo& frame);
 
@@ -254,6 +265,8 @@ private:
     int   underline_y_ = 14;
     int   strike_y_ = 8;
     int   line_thickness_ = 1;
+    FrameLines frame_lines_ = FrameLines::Normal;
+    bool  frame_round_ = false;
     int   box_stroke_ = 1; // light box-drawing line, in pixels
     int   box_gap_ = 2;    // space between the two strokes of a double line
     UINT  width_ = 0;

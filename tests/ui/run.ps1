@@ -42,7 +42,7 @@ function Invoke-Drive([string]$Name, [string]$Ini, [string]$Type, [int]$StartWai
     Write-File "${Name}_set1.txt" 'MARKER-nothing-was-copied'
     $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PSScriptRoot\drive.ps1", '-Exe', $Exe, '-WorkDir', $WorkDir,
            '-Type', $Type, '-Out', "$WorkDir\$Name.png", '-StartWaitMs', $StartWaitMs)
-    if ($ChildArgs) { $a += @('-ChildArgs', $ChildArgs) }
+    if ($ChildArgs) { $a += @('-ChildArgs', ($ChildArgs -replace '"', '\"')) }
     if ($StartTitle) { $a += @('-StartTitle', $StartTitle) }
     if ($Clip) { $a = @('-STA') + $a + @('-UseClipboard') }
     $env:FARTERM_CONFIG = $Ini
@@ -202,6 +202,72 @@ $tests['search scrolls to the match'] = {
     if ($text -notmatch 'END07') { return "the window does not show END07 after the search (see $WorkDir\search_s1.png)" }
 }
 
+# Every way to draw frames: a double line stays double and a single one single, corners are square or round, and each cell's lines meet those of the cells beside, above and below it.
+$tests['frame looks'] = {
+    Add-Type -AssemblyName System.Drawing
+    $cases = [ordered]@{ normal = '1001', '1'; tight = '101', '1'; wide = '100001', '1'; bold = '110011', '11' }   # a double line and a single one, across
+    $bad = @()
+    foreach ($lines in $cases.Keys) { foreach ($corners in 'square', 'round') {
+        $look = "${lines}_$corners"
+        Write-File 'frames.ini' "[cursor]`r`nblink = no`r`n[frames]`r`nlines = $lines`r`ncorners = $corners`r`n"
+        $script:last += Invoke-Drive "frames_$look" "$WorkDir\frames.ini" '{SHOT:1}{ENTER}' -ChildArgs "cmd.exe /d /c `"$WorkDir\frames.cmd`""
+        $bmp = New-Object Drawing.Bitmap "$WorkDir\frames_${look}_s1.png"
+        $lit = New-Object 'bool[,]' 108, 95   # twelve cells by five, of 9 x 19 pixels
+        for ($y = 0; $y -lt 95; $y++) { for ($x = 0; $x -lt 108; $x++) { $lit[$x, $y] = $bmp.GetPixel(8 + $x, 25 + $y).G -gt 100 } }
+        $line = (-join (0..18 | ForEach-Object { [int]$lit[13, $_] })).Trim('0')
+        $single = (-join (38..56 | ForEach-Object { [int]$lit[13, $_] })).Trim('0')
+        $left = 0..8 | Where-Object { $lit[$_, 28] } | Select-Object -First 1; $top = 0..18 | Where-Object { $lit[13, $_] } | Select-Object -First 1
+        $corner = if ($null -eq $left -or $null -eq $top) { 'none' } elseif ($lit[$left, $top]) { 'square' } else { 'round' }
+        $want = $cases[$lines]
+        if ($line -ne $want[0] -or $single -ne $want[1] -or $corner -ne $corners) { $bad += "${look}: a double line is $line across, a single one $single and the corner $corner; expected $($want[0]), $($want[1]) and $corners" }
+        else {   # the top and the bottom line are the same, and both lines of either are equally bright
+            $bright = foreach ($row in 0, 4) { $bmp.GetPixel(21, 25 + 19 * $row + $top).G; $bmp.GetPixel(21, 25 + 19 * $row + $top + $line.Length - 1).G }
+            if (@($bright | Select-Object -Unique).Count -ne 1) { $bad += "${look}: the lines of the top and the bottom should be equally bright, they are $($bright -join ', ')" }
+        }
+        $bmp.Dispose()
+        # The second frame is of the round characters, which are the font's own unless the look has round corners.
+        $cells = if ($corners -eq 'round') { 12 } else { 7 }
+        $gaps = @()
+        # Lit on one side of a border between cells and not on the other. The inside of a round corner may be a pixel thicker where it starts to turn.
+        $slack = if ($corners -eq 'round') { 1 } else { 0 }
+        $meets = { param($x1, $y1, $x2, $y2, $dx, $dy)
+            if ($lit[$x1, $y1] -eq $lit[$x2, $y2]) { return $true }
+            if ($lit[$x2, $y2]) { $x1, $y1, $x2, $y2 = $x2, $y2, $x1, $y1 }
+            foreach ($s in -$slack, $slack) { $x = $x2 + $s * $dx; $y = $y2 + $s * $dy; if ($x -ge 0 -and $x -lt 108 -and $y -ge 0 -and $y -lt 95 -and $lit[$x, $y]) { return $true } }
+            $false }
+        for ($c = 1; $c -lt $cells; $c++) { for ($y = 0; $y -lt 95; $y++) { if (-not (& $meets ($c * 9 - 1) $y ($c * 9) $y 0 1)) { $gaps += "cell $c row $([Math]::Floor($y / 19)), sideways" } } }
+        for ($r = 1; $r -lt 5; $r++) { for ($x = 0; $x -lt $cells * 9; $x++) { if (-not (& $meets $x ($r * 19 - 1) $x ($r * 19) 1 0)) { $gaps += "cell $([Math]::Floor($x / 9)) row $r, upwards" } } }
+        if ($gaps) { $bad += "${look}: lines do not meet at " + (($gaps | Select-Object -Unique -First 4) -join '; ') }
+    } }
+    if ($bad) { return ($bad -join '. ') + " (see $WorkDir\frames_*.png)" }
+}
+
+# Every look of the cursor, in a colour of its own: how much of a blank cell it fills, and that text under it can still be read.
+$tests['cursor looks'] = {
+    $cases = [ordered]@{ block = 100, 100; soft = 0, 0; half = 45, 55; outline = 40, 70; underline = 8, 20; bar = 15, 30; none = 100, 100 }   # percent of the cell in the colour itself
+    Add-Type -AssemblyName System.Drawing
+    $bad = @()
+    foreach ($look in $cases.Keys) {
+        $ini = "$WorkDir\cursor.ini"
+        Write-File 'cursor.ini' "[cursor]`r`nblink = no`r`nlook = $look`r`ncolor = #FF8000`r`n"   # 'none' is no look: the block stays
+        $script:last += Invoke-Drive "cursor_$look" $ini "{FOCUS:1}{SHOT:1}{ENTER}{SLEEP:500}{SHOT:2}{ENTER}{SLEEP:500}{SHOT:3}{FOCUS:0}{SHOT:4}{ENTER}" -ChildArgs "cmd.exe /d /c `"$WorkDir\cursor.cmd`""
+        $n = foreach ($i in 1..4) {
+            $bmp = New-Object Drawing.Bitmap "$WorkDir\cursor_${look}_s$i.png"; $full = 0; $tint = 0; $dark = 0
+            for ($y = 25; $y -lt 44; $y++) { for ($x = 8 + 9 * 4; $x -lt 8 + 9 * 5; $x++) {
+                $c = $bmp.GetPixel($x, $y)
+                if ($c.R -gt 250 -and [Math]::Abs($c.G - 128) -le 3 -and $c.B -lt 5) { $full++ } elseif ($c.R -gt $c.B + 80) { $tint++ } elseif ($c.R + $c.G + $c.B -lt 60) { $dark++ } } }
+            $bmp.Dispose(); , @([int](100 * $full / 171), [int](100 * $tint / 171), [int](100 * $dark / 171)) }
+        $seen = "${look}: " + (($n | ForEach-Object { $_ -join '/' }) -join ' ')
+        $low, $high = $cases[$look]
+        if ($n[0][0] -lt $low -or $n[0][0] -gt $high) { $bad += "$seen - on a blank cell $low to $high % of it should have the colour" }
+        elseif ($look -eq 'soft' -and $n[0][1] -lt 95) { $bad += "$seen - the blank cell should be tinted" }
+        elseif ($look -in 'block', 'none' -and ($n[1][0] -lt 40 -or $n[1][2] -lt 5)) { $bad += "$seen - a letter in the block should be black on the colour" }
+        elseif ($n[2][0] -lt 8 -or $n[2][0] -gt 30) { $bad += "$seen - a bar the program asks for should be a bar" }
+        elseif ($n[3][0] + $n[3][1] -gt 0) { $bad += "$seen - without the keyboard the cursor should have no colour" }
+    }
+    if ($bad) { return "percent of the cell in the colour / tinted / black, in the four photographs: " + ($bad -join '; ') + " (see $WorkDir\cursor_*.png)" }
+}
+
 $tests['full-screen program hides history'] = {
     $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
     $t = '{CLIENT:1089:595}{SLEEP:500}type nl.txt{ENTER}{SLEEP:800}{WHEELUP:4:300:300}{SLEEP:200}.\alt.cmd{ENTER}{SLEEP:900}' + $select + '1}' +
@@ -267,7 +333,7 @@ $tests['wheel is arrow keys for a full-screen program'] = {
 
 $tests['reported folder: no network path, any host'] = {
     $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
-    $newtab = '{ENTER}{SLEEP:500}{CTRLSHIFT:84}{SLEEP:1500}cd{ENTER}{SLEEP:600}' + $select + '1}'
+    $newtab = '{ENTER}{SLEEP:500}{CTRLSHIFT:84}{SLEEP:300}{ENTER}{SLEEP:1500}cd{ENTER}{SLEEP:600}' + $select + '1}'
     $r = Invoke-Drive 'unc' $ini ('{CLIENT:1089:595}{SLEEP:500}.\unc.cmd' + $newtab) -Clip
     $script:last = $r
     $text = (Get-Clip $r 1) -join "`n"
@@ -300,34 +366,134 @@ $tests['closing the last tab ends the program'] = {
 
 # farterm's own menu and messages. A stock menu or message box would be a
 # second window of the program, and would wait for a real key or click.
-$menuProfiles = @('c = cmd.exe /k prompt $G', 'two = cmd.exe /k echo MENU-TWO-OPENED', 'bad = no-such-program-farterm-test.exe')
+# The second profile leaves a word in a file when it runs.
+$menuProfiles = @('c = cmd.exe /k prompt $G', 'two = cmd.exe /k echo two>>ran.txt& title TAB-TWO', 'bad = no-such-program-farterm-test.exe')
+function Clear-Ran { Remove-Item "$WorkDir\ran.txt" -ErrorAction SilentlyContinue }
+function Get-Ran { if (Test-Path "$WorkDir\ran.txt") { @(Get-Content "$WorkDir\ran.txt").Count } else { 0 } }
 
 $tests['menu: arrow keys and Enter open a profile'] = {
     $ini = New-Ini 'menu.ini' $menuProfiles 'c'
-    $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}{RCLICKPLUS}{SLEEP:300}{SHOT:2}{WINDOWS:1}{DOWN}{DOWN}{ENTER}{SLEEP:1200}' + $select + '1}'
-    $r = Invoke-Drive 'menukeys' $ini $t -Clip
+    $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}{CLICKPLUS}{SLEEP:300}{SHOT:2}{WINDOWS:1}{DOWN}{ENTER}{SLEEP:1200}'   # the first entry, the default one, is lit
+    Clear-Ran
+    $r = Invoke-Drive 'menukeys' $ini $t
     $script:last = $r
     if (-not ($r -match '^windows1: 1 ')) { return 'the menu is not drawn in the window: ' + (($r -match '^windows') -join ' | ') }
-    if (-not (Test-Images "$WorkDir\menukeys_s1.png" "$WorkDir\menukeys_s2.png")) { return 'the right-click on "+" drew nothing' }
-    $text = (Get-Clip $r 1) -join "`n"
-    if ($text -notmatch 'MENU-TWO-OPENED') { return "the second profile did not open: [$text]" }
+    if (-not (Test-Images "$WorkDir\menukeys_s1.png" "$WorkDir\menukeys_s2.png")) { return 'the click on "+" drew nothing' }
+    if ((Get-Ran) -ne 1) { return "the second profile was opened $(Get-Ran) times" }
 }
 
 $tests['menu: a click picks, a click elsewhere puts it away'] = {
     $ini = New-Ini 'menu.ini' $menuProfiles 'c'
-    $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}{RCLICKPLUS}{SLEEP:300}{CLICK:600:400}{SLEEP:300}{SHOT:2}' +
-         '{RCLICKPLUS}{SLEEP:300}{MENUITEM:1}{SLEEP:1200}' + $select + '1}'
-    $r = Invoke-Drive 'menumouse' $ini $t -Clip
+    $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}{CLICKPLUS}{SLEEP:300}{CLICK:600:400}{SLEEP:300}{SHOT:2}' +
+         '{CLICKPLUS}{SLEEP:300}{MENUITEM:1}{SLEEP:1200}'
+    Clear-Ran
+    $r = Invoke-Drive 'menumouse' $ini $t
     $script:last = $r
     $bad = Test-Images "$WorkDir\menumouse_s1.png" "$WorkDir\menumouse_s2.png"
     if ($bad) { return "the click elsewhere left something on the screen: $bad" }
-    $text = (Get-Clip $r 1) -join "`n"
-    if ($text -notmatch 'MENU-TWO-OPENED') { return "the click on the second entry did not open it: [$text]" }
+    if ((Get-Ran) -ne 1) { return "a click on the second entry opened it $(Get-Ran) times" }
+}
+
+$tests['menu: the default profile, by a right-click on "+" and by Enter'] = {
+    $ini = New-Ini 'menu.ini' $menuProfiles 'c' 'new = two'
+    Clear-Ran
+    $r = Invoke-Drive 'menudefault' $ini '{CLIENT:1089:595}{SLEEP:500}{RCLICKPLUS}{SLEEP:1200}{CTRLSHIFT:84}{SLEEP:300}{ENTER}{SLEEP:1200}'
+    $script:last = $r
+    if ((Get-Ran) -ne 2) { return "it was opened $(Get-Ran) times, expected 2" }
+}
+
+$tests['menu: a number picks an entry'] = {
+    $ini = New-Ini 'menu.ini' $menuProfiles 'c'
+    Clear-Ran   # 2 in the menu of "+", 2 on the number pad in that of Ctrl+Shift+T; 8 is no entry, and the menu stays for the 2 after it
+    $r = Invoke-Drive 'menunumber' $ini '{CLIENT:1089:595}{SLEEP:500}{CLICKPLUS}{SLEEP:300}2{SLEEP:1000}{CTRLSHIFT:84}{SLEEP:300}{SHOT:1}{VK:98}{SLEEP:1000}{CTRLSHIFT:84}{SLEEP:300}82{SLEEP:1000}'
+    $script:last = $r
+    if ((Get-Ran) -ne 3) { return "the second profile was opened $(Get-Ran) times, expected 3" }
+}
+
+$tests['start: an empty window with the menu in it'] = {
+    $ini = New-Ini 'start.ini' $menuProfiles ''
+    Clear-Ran
+    # A click beside the menu leaves it; a program that does not start leads back to it; then the second profile.
+    $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}{WINDOWS:1}{CLICK:60:500}{SLEEP:200}{SHOT:2}{DOWN}{DOWN}{ENTER}{SLEEP:600}{SHOT:3}{ENTER}{SLEEP:300}{SHOT:4}{DOWN}{ENTER}{SLEEP:1500}'
+    $r = Invoke-Drive 'start' $ini $t
+    $script:last = $r
+    if (-not ($r -match '^windows1: 1 ')) { return 'the menu is not drawn in the window: ' + (($r -match '^windows') -join ' | ') }
+    if ((Get-CornerColours "$WorkDir\start_s1.png") -lt 3) { return 'the title bar is not there' }
+    $bad = Test-Images "$WorkDir\start_s1.png" "$WorkDir\start_s2.png"
+    if ($bad) { return "a click beside the menu changed something: $bad" }
+    if (-not (Test-Images "$WorkDir\start_s1.png" "$WorkDir\start_s3.png")) { return 'no message about the program that cannot start' }
+    $bad = Test-Images "$WorkDir\start_s1.png" "$WorkDir\start_s4.png"
+    if ($bad) { return "the menu did not come back after the message: $bad" }
+    if ((Get-Ran) -ne 1 -or -not ($r -match '^title: .*TAB-TWO')) { return "the second profile was opened $(Get-Ran) times: " + (($r -match '^title') -join ' ') }
+    $r = Invoke-Drive 'startesc' $ini '{SLEEP:300}{ESC}{SLEEP:1000}'
+    $script:last += $r
+    if (-not ($r -match 'process exited')) { return 'Esc in the empty window did not close it' }
+}
+
+$tests['start: -p opens a profile'] = {
+    $ini = New-Ini 'start.ini' ($menuProfiles + 'my tab = cmd.exe /k echo mine>>ran.txt& title TAB-MINE') 'c'
+    Clear-Ran
+    $r = Invoke-Drive 'startp' $ini '{SLEEP:1200}{CTRLSHIFT:34}{SLEEP:500}' -ChildArgs '-p two --profile "my tab"'
+    $script:last = $r
+    if ((Get-Content "$WorkDir\ran.txt" -ErrorAction SilentlyContinue | Sort-Object) -join ',' -ne 'mine,two') { return 'not both profiles ran: ' + ((Get-Content "$WorkDir\ran.txt" -ErrorAction SilentlyContinue) -join ',') }
+    if (-not ($r -match '^title: .*TAB-MINE')) { return 'the tabs are not in the order they were named: ' + (($r -match '^title') -join ' ') }
+    Clear-Ran   # a name that is not there: a message, then the menu
+    $r = Invoke-Drive 'startpbad' $ini '{CLIENT:1089:595}{SLEEP:300}{SHOT:1}{ENTER}{SLEEP:300}{SHOT:2}{DOWN}{ENTER}{SLEEP:1200}' -ChildArgs '-p no-such-profile'
+    $script:last += $r
+    if ((Get-Ran) -ne 1) { return "after a name that is not a profile the menu did not open one ($(Get-Ran))" }
+}
+
+$tests['settings: reload'] = {
+    $ini = New-Ini 'reload.ini' @('c = cmd.exe /k prompt $G') 'c'
+    New-Ini 'reload2.ini' @('c = cmd.exe /k prompt $G', 'two = cmd.exe /k echo two>>ran.txt') 'c' "[colors]`r`nbackground = 102030`r`n[font]`r`nsize = 16`r`n" | Out-Null
+    Clear-Ran
+    $reload = '{CTRLSHIFT:84}{SLEEP:300}{END}{UP}{ENTER}{SLEEP:600}'   # the last entry but one
+    $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}copy /y reload2.ini reload.ini{ENTER}{SLEEP:500}' + $reload + '{SHOT:2}{CTRLSHIFT:84}{SLEEP:300}{DOWN}{ENTER}{SLEEP:1200}' +
+         'del reload.ini{ENTER}{SLEEP:500}' + $reload + '{SHOT:3}{ENTER}{SLEEP:300}{SHOT:4}'
+    $r = Invoke-Drive 'reload' $ini $t
+    $script:last = $r
+    Add-Type -AssemblyName System.Drawing
+    $seen = foreach ($i in 1, 2, 4) { $b = New-Object Drawing.Bitmap "$WorkDir\reload_s$i.png"; "$($b.Width) $($b.GetPixel(500, 400).Name)"; $b.Dispose() }
+    $w = $seen | ForEach-Object { [int]($_ -split ' ')[0] }
+    if ($seen[0] -notlike '* ff000000' -or $seen[1] -notlike '* ff102030') { return "the new background is not there: $($seen -join ' | ')" }
+    if ($w[1] -lt 1.2 * $w[0]) { return "the larger font did not make the window larger: $($w[0]) and $($w[1]) wide" }
+    if ((Get-Ran) -ne 1) { return 'the new profile is not in the menu' }
+    if (-not (Test-Images "$WorkDir\reload_s3.png" "$WorkDir\reload_s4.png")) { return 'no message about the missing file' }
+    if ($seen[2] -ne $seen[1]) { return "a missing file changed the settings: $($seen -join ' | ')" }
+}
+
+$tests['settings: a file that cannot be opened'] = {
+    # Only what happens when it cannot be opened: an editor would take the keyboard.
+    $r = Invoke-Drive 'open' "$WorkDir\no-such-folder\farterm.ini" '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}{CTRLSHIFT:84}{SLEEP:300}{DOWN}{ENTER}{SLEEP:500}{SHOT:2}{WINDOWS:1}{ENTER}{SLEEP:300}{SHOT:3}'
+    $script:last = $r
+    if (-not ($r -match '^windows1: 1 ')) { return 'the message is not drawn in the window: ' + (($r -match '^windows') -join ' | ') }
+    if (-not (Test-Images "$WorkDir\open_s1.png" "$WorkDir\open_s2.png")) { return 'no message was drawn' }
+    $bad = Test-Images "$WorkDir\open_s1.png" "$WorkDir\open_s3.png"
+    if ($bad) { return "the message left something behind: $bad" }
+}
+
+$tests['keys: Ctrl+Shift+F1 shows them and puts them away'] = {
+    $f1 = '{CTRLSHIFT:112}{SLEEP:300}'
+    $ini = New-Ini 'keys.ini' $menuProfiles 'c'
+    $r = Invoke-Drive 'winf1' $ini ('{CLIENT:1089:595}{SLEEP:500}{SHOT:1}' + $f1 + '{SHOT:2}{WINDOWS:1}' + $f1 + '{SHOT:3}{CLICKPLUS}{SLEEP:200}{END}{ENTER}{SLEEP:300}{SHOT:4}{ESC}{SLEEP:300}{SHOT:5}')
+    $script:last = $r
+    if (-not ($r -match '^windows1: 1 ')) { return 'the list is not drawn in the window: ' + (($r -match '^windows') -join ' | ') }
+    if (-not (Test-Images "$WorkDir\winf1_s1.png" "$WorkDir\winf1_s2.png")) { return 'Ctrl+Shift+F1 drew nothing' }
+    foreach ($pair in @(1, 3), @(2, 4), @(1, 5)) {
+        $bad = Test-Images "$WorkDir\winf1_s$($pair[0]).png" "$WorkDir\winf1_s$($pair[1]).png"
+        if ($bad) { return "photographs $($pair -join ' and ') should be the same: $bad" }
+    }
+    $ini = New-Ini 'keys.ini' $menuProfiles ''   # over the menu of an empty window, which then comes back
+    $r = Invoke-Drive 'winf1start' $ini ('{CLIENT:1089:595}{SLEEP:500}{SHOT:1}' + $f1 + '{SHOT:2}' + $f1 + '{SHOT:3}')
+    $script:last += $r
+    if (-not (Test-Images "$WorkDir\winf1start_s1.png" "$WorkDir\winf1start_s2.png")) { return 'Ctrl+Shift+F1 drew nothing in the empty window' }
+    $bad = Test-Images "$WorkDir\winf1start_s1.png" "$WorkDir\winf1start_s3.png"
+    if ($bad) { return "the menu did not come back: $bad" }
 }
 
 $tests['message: a program that cannot start'] = {
     $ini = New-Ini 'menu.ini' $menuProfiles 'c'
-    $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}{RCLICKPLUS}{SLEEP:300}{MENUITEM:2}{SLEEP:600}{SHOT:2}{WINDOWS:1}xyz{SLEEP:300}{CLIPSET:1}{CTRL:67}{CLIPOUT:2}{SHOT:3}' +
+    $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}{CLICKPLUS}{SLEEP:300}{MENUITEM:2}{SLEEP:600}{SHOT:2}{WINDOWS:1}xyz{SLEEP:300}{CLIPSET:1}{CTRL:67}{CLIPOUT:2}{SHOT:3}' +
          '{ESC}{SLEEP:400}{SHOT:4}xyz{SLEEP:300}' + $select + '1}'
     $r = Invoke-Drive 'message' $ini $t -Clip
     $script:last = $r
@@ -752,6 +918,13 @@ Write-File 'keys.ps1' ("`$e = [char]27; [Console]::Write(`"`$e[?1049h`$e[HKEYS:`
 Write-File 'rgb.txt' ((1..4 | ForEach-Object { "$esc[48;2;255;128;0m$esc[38;2;0;0;0m  ORANGE LINE $_ $(' ' * 50)$esc[m" }) -join "`r`n")
 Write-File 'pages.txt' ((@(1..60 | ForEach-Object { "before $_" }) + @(1..4 | ForEach-Object { "$esc[48;2;255;128;0m$esc[38;2;0;0;0m  ORANGE LINE $_ $(' ' * 50)$esc[m" }) +
     @(1..50 | ForEach-Object { "after $_" })) -join "`r`n")
+Write-File 'cursor.cmd' ("@echo off`r`necho $esc[2J$esc[Hfar  Mr$esc[1;5H`r`nset /p x=$esc[1;5H`r`nset /p x=$esc[1;1Hfar Mr $esc[1;5H`r`n" +   # on a blank, on a letter, and a bar asked for
+    "set /p x=$esc[6 q$esc[1;1Hfar  Mr$esc[1;5H`r`nset /p x=`r`n")
+$u = { -join ($args | ForEach-Object { [char][int]"0x$_" }) }
+$double = @((& $u 2554 2550 2550 2566 2550 2550 2557), (& $u 2551 20 20 2551 20 20 2551), (& $u 255F 2500 2500 256B 2500 2500 2562), (& $u 2551 20 20 2551 20 20 2551), (& $u 255A 2550 2550 2569 2550 2550 '255D'))
+$arcs = @((& $u '256D' 2500 2500 256E), (& $u 2502 20 20 2502), (& $u 251C 2500 2500 2524), (& $u 2502 20 20 2502), (& $u 2570 2500 2500 256F))
+Write-File 'frames.txt' ((0..4 | ForEach-Object { $double[$_] + ' ' + $arcs[$_] }) -join "`r`n")
+Write-File 'frames.cmd' "@echo off`r`nchcp 65001 >nul`r`n<nul set /p `"x=$esc[97m$esc[2J$esc[H$esc[?25l`"`r`ntype `"%~dp0frames.txt`"`r`nset /p x=`r`n"
 Write-File 'unc.cmd' "@echo $esc]9;9;\\localhost\c`$$esc\`r`n"
 Write-File 'uri.cmd' "@echo $esc]7;file://somehost/C:/Windows/Fonts$esc\`r`n"
 

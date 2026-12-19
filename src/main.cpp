@@ -1,10 +1,13 @@
 // farterm - a small Direct2D + ConPTY terminal built to run Far Manager.
 //
-// Usage: farterm.exe [command line]     (default: `command` from farterm.ini, else %COMSPEC%)
+// Usage: farterm.exe [-p profile]... [command line]
 //
-// farterm.ini can name kinds of tab ([profiles]: name = command line), say which
-// of them to open at start and which one "+" opens ([tabs]: open, new).
-// Right-click the "+" to pick one from a menu.
+// farterm.ini names kinds of tab ([profiles]: name = command line). Started
+// without arguments, farterm shows a menu of them in an empty window - or opens
+// those named there as `open` in [tabs]. -p opens the profile it names, and may
+// be given more than once; a command line is a tab of its own, with no profile.
+// The "+" shows the same menu, which also opens and reloads farterm.ini; a
+// right-click on it opens the default profile (`new` in [tabs]) at once.
 //
 // The taskbar icon is the icon of the program the active tab was started with.
 //
@@ -13,7 +16,8 @@
 // tab starts in the folder the active tab's program is in.
 //
 // Keys the terminal keeps for itself; every other key goes to the application:
-//   Ctrl+Shift+T / Ctrl+Shift+W        new tab / close tab
+//   Ctrl+Shift+F1                      a list of these keys
+//   Ctrl+Shift+T / Ctrl+Shift+W        the menu of "+" / close tab
 //   Ctrl+Shift+PgDn / Ctrl+Shift+PgUp  next / previous tab
 //   Ctrl+Shift+R                       name the tab (Enter keeps the name, Esc does not;
 //                                      an empty name gives the tab its own title back)
@@ -40,48 +44,87 @@
 
 // This file is the start-up only. The rest of the window is in window.cpp (the
 // window procedure, painting, the frame), tabs.cpp, input.cpp (keys, mouse,
-// selection), entry.cpp (typing into the bar) and overlay.cpp (pictures); what
+// selection), entry.cpp (typing into the bar), popup.cpp (the menu and messages),
+// settings.cpp (farterm.ini while farterm runs) and overlay.cpp (pictures); what
 // they share is in app.h.
 
 #include "app.h"
 
-// Everything after our own program name is the child's command line, verbatim
-// (`from_args`). Without one: `command` from the ini file, and failing that the
-// system shell.
-static std::wstring child_command_line(const Config& cfg, bool& from_args) {
-    const wchar_t* p = GetCommandLineW();
-    if (*p == L'"') {
-        ++p;
-        while (*p && *p != L'"') ++p;
-        if (*p) ++p;
-    } else {
-        while (*p && *p != L' ' && *p != L'\t') ++p;
-    }
-    while (*p == L' ' || *p == L'\t') ++p;
-    from_args = *p != L'\0';
-    if (from_args) return p;
-    if (!cfg.command.empty()) return cfg.command;
+// What farterm was started with.
+struct Arguments {
+    std::vector<std::wstring> profiles; // each -p (or --profile) and the name after it
+    std::wstring              command;  // the rest, verbatim: a command line to run
+};
 
-    wchar_t     comspec[MAX_PATH];
-    const DWORD n = GetEnvironmentVariableW(L"COMSPEC", comspec, MAX_PATH);
-    return (n > 0 && n < MAX_PATH) ? std::wstring(comspec) : std::wstring(L"cmd.exe");
+static Arguments read_arguments() {
+    Arguments      args;
+    const wchar_t* p = GetCommandLineW();
+    const auto     blank = [](wchar_t ch) { return ch == L' ' || ch == L'\t'; };
+    const auto     word = [&] { // the next one, without its quotes
+        std::wstring out;
+        if (*p == L'"') {
+            for (++p; *p && *p != L'"'; ++p) out += *p;
+            if (*p) ++p;
+        } else {
+            for (; *p && !blank(*p); ++p) out += *p;
+        }
+        while (blank(*p)) ++p;
+        return out;
+    };
+    word(); // our own program name
+    for (;;) {
+        const wchar_t* const here = p;
+        const std::wstring   option = word();
+        if (option != L"-p" && option != L"--profile") {
+            args.command = here;
+            return args;
+        }
+        std::wstring name = word();
+        if (!name.empty()) args.profiles.push_back(std::move(name));
+    }
+}
+
+// The tabs to start with, as far as there are any to open: those asked for in
+// the command line, else those listed in the ini file. Returns false if the only
+// thing there was to run could not be started.
+static bool open_first_tabs(App& app, const Arguments& args) {
+    std::wstring missing;
+    const auto   open = [&](const std::wstring& name) {
+        const TabProfile* profile = app.own_profiles ? find_profile(app.cfg, name) : nullptr;
+        if (profile) open_tab(app, profile->command, profile->name);
+        return profile != nullptr;
+    };
+    for (const std::wstring& name : args.profiles)
+        if (!open(name)) missing += (missing.empty() ? L"" : L"\n") + name;
+    if (!args.command.empty()) open_tab(app, args.command, std::wstring());
+
+    if (args.profiles.empty() && args.command.empty()) {
+        for (const std::wstring& name : app.cfg.open) open(name);
+        // Nothing to choose from, or the file says what to run: no menu.
+        if (app.cfg.open.empty() && (!app.own_profiles || !app.cfg.command.empty()))
+            open_tab(app, app.own_profiles ? app.cfg.command : app.cfg.profiles[0].command, std::wstring());
+    }
+    if (!missing.empty() && app.popup.kind == PopupKind::None) {
+        std::wstring names;
+        if (app.own_profiles)
+            for (const TabProfile& profile : app.cfg.profiles) names += (names.empty() ? L"" : L", ") + profile.name;
+        show_message(app, L"No such profile", missing + L"\n\nIn farterm.ini: " + (names.empty() ? L"none" : names),
+                     {L"OK"}, true, PopupAction::None);
+    }
+    return !app.tabs.empty() || (args.command.empty() && app.own_profiles);
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     static App app; // static: too large and too long-lived for the stack
-    app.cfg = load_config();
+    load_config(app.cfg);
     // For the taskbar's progress interface; kept for the life of the process.
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 
-    bool from_args = false;
-    app.command = child_command_line(app.cfg, from_args);
-    app.new_command = app.command;
-    if (const TabProfile* profile = find_profile(app.cfg, app.cfg.new_tab)) {
-        app.new_command = profile->command;
-        app.new_name = profile->name;
-    }
+    const Arguments args = read_arguments();
+    app.started_with = args.command;
+    set_profiles(app);
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -110,6 +153,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         return 1;
     }
 
+    app.renderer.set_frames(app.cfg.frame_lines, app.cfg.frame_round);
+
     // Size the window so the client area holds the bar and the initial grid exactly.
     const SIZE size = window_size_for_grid(app, app.cfg.cols, app.cfg.rows);
     SetWindowPos(app.hwnd, nullptr, 0, 0, size.cx, size.cy,
@@ -121,29 +166,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     // into its buffer.
     ShowWindow(app.hwnd, show);
 
-    // Lets programs know image requests will be understood (the Far plugin checks it).
-    SetEnvironmentVariableW(L"FARTERM", L"1");
-    if (!app.cfg.far_view) SetEnvironmentVariableW(L"FARTERM_VIEW", L"0"); // F3 on a picture stays Far's
-    SetEnvironmentVariableW(L"FARTERM_VIEW_PAUSE", std::to_wstring(app.cfg.far_view_pause).c_str());
+    apply_environment(app);
 
-    if (app.cfg.cursor_blink) {
-        const UINT system_rate = GetCaretBlinkTime(); // INFINITE = the user turned blinking off
-        app.blink_ms = app.cfg.cursor_blink_ms > 0 ? static_cast<UINT>(app.cfg.cursor_blink_ms)
-                                                   : (system_rate == INFINITE ? 0 : system_rate);
-    }
-
-    // A command line of our own opens just that; otherwise the tabs listed in
-    // the ini file, and failing that one tab with the default command.
-    if (!from_args)
-        for (const std::wstring& name : app.cfg.open)
-            if (const TabProfile* profile = find_profile(app.cfg, name)) open_tab(app, profile->command, profile->name);
-    if (app.tabs.empty()) open_tab(app, app.command, std::wstring());
-    // Nothing could be started. The message that says so is shown over an empty
-    // tab, and the window goes when the message is answered.
-    const bool nothing_started = app.tabs.empty();
-    if (nothing_started) {
+    // Nothing open yet: the window is empty, with the menu of profiles in it (or
+    // first with a message, which the menu follows). If the one thing farterm was
+    // to run could not be started, the window goes when that message is answered.
+    const bool started = open_first_tabs(app, args);
+    if (app.tabs.empty()) {
         if (!open_empty_tab(app)) return 1;
-        app.popup_action = PopupAction::CloseWindow;
+        if (!started)
+            app.popup_action = PopupAction::CloseWindow;
+        else if (app.popup.kind == PopupKind::None)
+            show_profile_menu(app, true);
     }
     app.active = 0;
 
@@ -166,5 +200,5 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    return nothing_started ? 1 : static_cast<int>(msg.wParam);
+    return started ? static_cast<int>(msg.wParam) : 1;
 }

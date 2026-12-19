@@ -32,12 +32,17 @@ void invalidate_scrollbar(App& app) {
     InvalidateRect(app.hwnd, &rc, FALSE);
 }
 
+// The empty tab is not one to show.
+static int tabs_in_bar(const App& app) {
+    return window_empty(app) ? 0 : static_cast<int>(app.tabs.size());
+}
+
 BarHit bar_hit(App& app, int x, int y) {
-    return app.renderer.bar_at(x, y, static_cast<int>(app.tabs.size()), app.tab_first, app.entry == Entry::Find);
+    return app.renderer.bar_at(x, y, tabs_in_bar(app), app.tab_first, app.entry == Entry::Find);
 }
 
 Renderer::BarLayout bar_layout(App& app) {
-    return app.renderer.bar_layout(static_cast<int>(app.tabs.size()), app.tab_first, app.entry == Entry::Find);
+    return app.renderer.bar_layout(tabs_in_bar(app), app.tab_first, app.entry == Entry::Find);
 }
 
 // When the tabs do not all fit: keeps the active one among those shown.
@@ -193,21 +198,25 @@ void layout(App& app) {
     invalidate_all(app);
 }
 
-// Ctrl+Wheel: one point per notch. A normal window grows or shrinks around the
-// same grid, so the application is not resized (and conhost does not reflow);
-// a maximized window keeps its size and changes the grid instead.
-void zoom(App& app, int steps) {
-    const float pt = std::clamp(app.renderer.font_pt() + static_cast<float>(steps), kMinFontPt, kMaxFontPt);
-    if (pt == app.renderer.font_pt()) return;
+// Another font or size. A normal window grows or shrinks around the same grid,
+// so the application is not resized (and conhost does not reflow); a maximized
+// window keeps its size and changes the grid instead.
+void change_font(App& app, const std::wstring& family, float pt) {
     const int cols = cur(app).term.cols();
     const int rows = cur(app).term.rows();
-    if (!app.renderer.set_font_pt(pt)) return;
+    if (!app.renderer.set_font(family, pt)) return;
 
     if (!IsZoomed(app.hwnd) && !app.fullscreen) {
         const SIZE size = window_size_for_grid(app, cols, rows);
         SetWindowPos(app.hwnd, nullptr, 0, 0, size.cx, size.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     layout(app);
+}
+
+// Ctrl+Wheel: one point per notch.
+void zoom(App& app, int steps) {
+    const float pt = std::clamp(app.renderer.font_pt() + static_cast<float>(steps), kMinFontPt, kMaxFontPt);
+    if (pt != app.renderer.font_pt()) change_font(app, app.renderer.font_family(), pt);
 }
 
 // Alt+Shift+Enter: the window takes the whole screen it is on - no frame, no
@@ -330,6 +339,9 @@ static void on_paint(App& app) {
     OverlayView view;
     frame.focused = app.focused;
     frame.cursor_on = !app.focused || app.blink_on;
+    frame.cursor_look = app.cfg.cursor_look;
+    frame.cursor_colored = app.cfg.cursor_colored;
+    frame.cursor_color = app.cfg.cursor_color;
     frame.overlay = overlay_view(s, view, app.cfg.term.palette) ? &view : nullptr;
     frame.only_rows = everything ? nullptr : app.paint_rows.data();
     if (app.sel.active) {
@@ -348,7 +360,8 @@ static void on_paint(App& app) {
     frame.scroll_hot = app.scroll_hot || app.scroll_drag;
 
     app.titles.clear();
-    for (const auto& tab : app.tabs) app.titles.push_back(tab_label(*tab));
+    if (!window_empty(app))
+        for (const auto& tab : app.tabs) app.titles.push_back(tab_label(*tab));
     frame.bar.tabs = &app.titles;
     app.progress.clear();
     for (const auto& tab : app.tabs)
@@ -490,7 +503,7 @@ void press_bar_part(App& app, BarHit part) {
         PostMessageW(app.hwnd, WM_CLOSE, 0, 0);
         break;
     case BarPart::TabClose: close_tab(app, part.tab); break; // may close the window
-    case BarPart::New: new_tab(app); break;
+    case BarPart::New: show_profile_menu(app, false); break;
     case BarPart::Earlier:
     case BarPart::Later: {
         const Renderer::BarLayout l = bar_layout(app);
@@ -540,7 +553,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     // A menu or a message is up: the mouse in the window is its own and typing
     // goes nowhere. The window can still be moved, sized, minimized and closed.
     if (app->popup.kind != PopupKind::None) {
-        const bool menu = app->popup.kind == PopupKind::Menu;
+        const bool menu = app->popup.kind == PopupKind::Menu && !window_empty(*app);
         switch (msg) {
         case WM_MOUSEMOVE:
         case WM_LBUTTONDOWN:
@@ -786,7 +799,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (app->renderer.in_bar(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) {
-            if (bar_hit(*app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)).part == BarPart::New) show_profile_menu(*app);
+            if (bar_hit(*app, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)).part == BarPart::New) open_profile(*app, app->default_profile);
             return 0;
         }
         forward_button(*app, 3, false, lp);

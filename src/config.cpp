@@ -6,11 +6,6 @@
 #include <cwchar>
 #include <vector>
 
-namespace {
-
-constexpr DWORD  kMaxConfigBytes = 256 * 1024;
-constexpr size_t kMaxProfiles = 32;
-
 std::wstring config_path() {
     wchar_t buf[MAX_PATH];
     DWORD   n = GetEnvironmentVariableW(L"FARTERM_CONFIG", buf, MAX_PATH);
@@ -25,29 +20,38 @@ std::wstring config_path() {
     return path + L"farterm.ini";
 }
 
-// The whole file as text. UTF-8, with or without a byte order mark.
-std::wstring read_text(const std::wstring& path) {
-    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return {};
+namespace {
+
+constexpr DWORD  kMaxConfigBytes = 256 * 1024;
+constexpr size_t kMaxProfiles = 32;
+
+// The whole file as text. UTF-8, with or without a byte order mark. An editor
+// may have it open.
+bool read_text(const std::wstring& path, std::wstring& text) {
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
     std::vector<char> bytes;
     LARGE_INTEGER     size{};
-    if (GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= kMaxConfigBytes) {
+    bool              ok = GetFileSizeEx(file, &size) && size.QuadPart <= kMaxConfigBytes;
+    if (ok && size.QuadPart > 0) {
         bytes.resize(static_cast<size_t>(size.QuadPart));
         DWORD got = 0;
-        if (!ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr)) got = 0;
-        bytes.resize(got);
+        ok = ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr) != FALSE;
+        bytes.resize(ok ? got : 0);
     }
     CloseHandle(file);
+    if (!ok) return false;
 
     size_t skip = 0;
     if (bytes.size() >= 3 && bytes[0] == '\xEF' && bytes[1] == '\xBB' && bytes[2] == '\xBF') skip = 3;
     const int in_len = static_cast<int>(bytes.size() - skip);
-    if (in_len <= 0) return {};
+    if (in_len <= 0) return true;
     const int n = MultiByteToWideChar(CP_UTF8, 0, bytes.data() + skip, in_len, nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring text(static_cast<size_t>(n), L'\0');
+    if (n <= 0) return false;
+    text.resize(static_cast<size_t>(n));
     MultiByteToWideChar(CP_UTF8, 0, bytes.data() + skip, in_len, text.data(), n);
-    return text;
+    return true;
 }
 
 std::wstring trim(const std::wstring& s) {
@@ -107,6 +111,29 @@ bool parse_color(const std::wstring& value, uint32_t& out) {
     return true;
 }
 
+template <typename Look>
+struct LookName {
+    const wchar_t* name;
+    Look           look;
+};
+constexpr LookName<CursorLook> kCursorLooks[] = {
+    {L"block", CursorLook::Block},     {L"soft", CursorLook::Soft},           {L"half", CursorLook::Half},
+    {L"outline", CursorLook::Outline}, {L"underline", CursorLook::Underline}, {L"bar", CursorLook::Bar}};
+constexpr LookName<FrameLines> kFrameLines[] = {
+    {L"normal", FrameLines::Normal}, {L"tight", FrameLines::Tight}, {L"wide", FrameLines::Wide}, {L"bold", FrameLines::Bold}};
+constexpr LookName<bool> kCorners[] = {{L"square", false}, {L"round", true}};
+
+template <typename Look, size_t N>
+bool parse_look(const std::wstring& value, const LookName<Look> (&looks)[N], Look& out) {
+    const std::wstring v = lower(value);
+    for (const auto& l : looks)
+        if (v == l.name) {
+            out = l.look;
+            return true;
+        }
+    return false;
+}
+
 // `name` is the key as written; `key` is the same in lower case.
 void apply(Config& cfg, const std::wstring& section, const std::wstring& name, const std::wstring& key,
            const std::wstring& value) {
@@ -156,10 +183,19 @@ void apply(Config& cfg, const std::wstring& section, const std::wstring& name, c
             if (parse_int(key.substr(5), 0, 15, index)) parse_color(value, cfg.term.palette[index]);
         }
     } else if (section == L"cursor") {
-        if (key == L"blink")
+        if (key == L"look")
+            parse_look(value, kCursorLooks, cfg.cursor_look);
+        else if (key == L"color")
+            cfg.cursor_colored = parse_color(value, cfg.cursor_color);
+        else if (key == L"blink")
             parse_bool(value, cfg.cursor_blink);
         else if (key == L"blink_ms")
             parse_int(value, 100, 5000, cfg.cursor_blink_ms);
+    } else if (section == L"frames") {
+        if (key == L"lines")
+            parse_look(value, kFrameLines, cfg.frame_lines);
+        else if (key == L"corners")
+            parse_look(value, kCorners, cfg.frame_round);
     } else if (section == L"selection") {
         if (key == L"copy_on_select") parse_bool(value, cfg.copy_on_select);
     } else if (section == L"terminal") {
@@ -177,9 +213,9 @@ void apply(Config& cfg, const std::wstring& section, const std::wstring& name, c
 
 } // namespace
 
-Config load_config() {
-    Config             cfg;
-    const std::wstring text = read_text(config_path());
+bool load_config(Config& cfg) {
+    std::wstring text;
+    if (!read_text(config_path(), text)) return false;
 
     std::wstring section;
     for (size_t pos = 0; pos < text.size();) {
@@ -199,5 +235,5 @@ Config load_config() {
         const std::wstring name = trim(line.substr(0, eq));
         apply(cfg, section, name, lower(name), trim(line.substr(eq + 1)));
     }
-    return cfg;
+    return true;
 }

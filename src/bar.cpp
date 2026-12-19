@@ -37,8 +37,9 @@ Renderer::BarLayout Renderer::bar_layout(int count, int first, bool find) const 
     int       room = right - 2 * bw - l.side;
     const int min_w = 12 * cell_w_;
     const int max_w = 26 * cell_w_;
-    count = std::max(1, count);
-    if (count * min_w <= room) {
+    if (count <= 0) {
+        l.tab_w = max_w; // no tab: the "+" comes first
+    } else if (count * min_w <= room) {
         l.tab_w = std::min(room / count, max_w);
         l.shown = count;
     } else {

@@ -11,6 +11,8 @@ using Microsoft::WRL::ComPtr;
 
 // ---- where the parts are, and how they are drawn ---------------------------
 
+constexpr int kNumberChars = 3; // a menu's entries start with their number, this wide
+
 ComPtr<IDWriteTextLayout> Renderer::ui_text(const std::wstring& text, float width, float height, bool wrap,
                                             bool centred) const {
     ComPtr<IDWriteTextLayout> layout;
@@ -46,15 +48,25 @@ PopupLayout Renderer::popup_layout(const PopupState& popup) const {
 
     if (popup.kind == PopupKind::Menu) {
         int text_w = 0;
-        for (const std::wstring& item : popup.items)
-            text_w = std::max(text_w, static_cast<int>(ui_text_size(item, 0.0f).cx));
+        for (const std::wstring& item : popup.items) { // a tab (before a key) is as wide as three characters
+            const bool key = item.find(L'\t') != std::wstring::npos;
+            std::wstring text = item;
+            if (key) text.replace(text.find(L'\t'), 1, 3, L' ');
+            text_w = std::max(text_w, static_cast<int>(ui_text_size(text, 0.0f).cx));
+        }
+        text_w += kNumberChars * u;
+        const int gap = popup.split > 0 ? line / 3 : 0; // holds the line between the two parts
         const int box_w = std::max(text_w + 4 * u, 14 * u) + 2;
-        const int box_h = count * line + 2;
-        const int left = std::max(0, std::min(popup.x, w - box_w));
-        const int top = std::max(0, std::min(popup.y, h - box_h));
+        const int box_h = count * line + gap + 2;
+        const int x = popup.centred ? (w - box_w) / 2 : std::min(popup.x, w - box_w);
+        const int y = popup.centred ? top_inset_ + (h - top_inset_ - box_h) / 2 : std::min(popup.y, h - box_h);
+        const int left = std::max(0, x);
+        const int top = std::max(0, y);
         l.box = RECT{left, top, left + box_w, top + box_h};
-        for (int i = 0; i < count; ++i)
-            l.items.push_back(RECT{left + 1, top + 1 + i * line, left + box_w - 1, top + 1 + (i + 1) * line});
+        for (int i = 0; i < count; ++i) {
+            const int item_top = top + 1 + i * line + (i >= popup.split ? gap : 0);
+            l.items.push_back(RECT{left + 1, item_top, left + box_w - 1, item_top + line});
+        }
         return l;
     }
     if (popup.kind != PopupKind::Message) return l;
@@ -115,7 +127,22 @@ void Renderer::draw_popup(const PopupState& popup) {
         for (size_t i = 0; i < l.items.size(); ++i) {
             const bool current = static_cast<int>(i) == popup.current;
             if (current) box(l.items[i], 0x454545);
-            text(popup.items[i], l.items[i], pad, current ? 0xFFFFFF : 0xC8C8C8, false, false);
+            const std::wstring& item = popup.items[i];
+            const size_t        tab = item.find(L'\t');
+            RECT                name = l.items[i];
+            if (i < 10) text(std::to_wstring((i + 1) % 10), name, pad, current ? 0xC8C8C8 : 0x8C8C8C, false, false); // the key that picks it
+            name.left += kNumberChars * bar_cell_w_;
+            text(item.substr(0, tab), name, pad, current ? 0xFFFFFF : 0xC8C8C8, false, false);
+            if (tab != std::wstring::npos) {
+                const std::wstring key = item.substr(tab + 1);
+                RECT               right = l.items[i];
+                right.left = right.right - static_cast<LONG>(2.0f * pad) - ui_text_size(key, 0.0f).cx;
+                text(key, right, pad, 0x8C8C8C, false, false);
+            }
+        }
+        if (popup.split > 0 && popup.split < static_cast<int>(l.items.size())) {
+            const int y = (l.items[static_cast<size_t>(popup.split) - 1].bottom + l.items[static_cast<size_t>(popup.split)].top) / 2;
+            box(RECT{l.box.left + 1, y, l.box.right - 1, y + 1}, 0x454545);
         }
         outline(l.box, 0x5A5A5A);
         return;
@@ -145,6 +172,8 @@ void Renderer::draw_popup(const PopupState& popup) {
 
 // ---- showing one, and what the keys and the mouse do to it -----------------
 
+static void choose(App& app, int index);
+
 // Whatever the mouse or the keyboard was in the middle of is over.
 static void begin_popup(App& app) {
     if (!app.ready) return; // at start: nothing is going on yet
@@ -155,15 +184,12 @@ static void begin_popup(App& app) {
     set_bar_state(app, BarHit{}, BarHit{});
 }
 
-void show_menu(App& app, std::vector<std::wstring> items, int x, int y, PopupAction action) {
-    if (items.empty()) return;
+// `menu` says what is in it, where it goes and which entry is lit at first.
+void show_menu(App& app, PopupState menu, PopupAction action) {
+    if (menu.items.empty()) return;
     begin_popup(app);
-    app.popup = PopupState{};
+    app.popup = std::move(menu);
     app.popup.kind = PopupKind::Menu;
-    app.popup.items = std::move(items);
-    app.popup.x = x;
-    app.popup.y = y;
-    app.popup.current = -1; // nothing yet: the pointer or an arrow key picks
     app.popup_action = action;
     invalidate_all(app);
 }
@@ -204,17 +230,63 @@ void close_popup(App& app) {
     invalidate_all(app);
 }
 
+// Every key farterm keeps for itself. Ctrl+Shift+F1 or the menu of "+" shows them,
+// whatever is on the screen; Ctrl+Shift+F1 again, or any key a message takes, puts them away.
+void toggle_keys(App& app) {
+    static constexpr struct {
+        const wchar_t* keys;
+        const wchar_t* what; // null: a heading
+    } kList[] = {
+        {L"Ctrl+Shift+T", L"profiles and settings"},
+        {L"Ctrl+Shift+W", L"close the tab"},
+        {L"Ctrl+Shift+PgDn / PgUp", L"next / previous tab"},
+        {L"Ctrl+Shift+R", L"name the tab"},
+        {L"Ctrl+Shift+F", L"search"},
+        {L"Ctrl+Shift+C / V", L"copy / paste"},
+        {L"Shift+PgUp / PgDn", L"page through history"},
+        {L"Ctrl+Wheel", L"font size"},
+        {L"Alt+Shift+Enter", L"full screen and back"},
+        {L"Ctrl+Shift+F1", L"this list"},
+        {L"\nIn Far", nullptr},
+        {L"PgUp / PgDn", L"page through history, panels off"},
+        {L"F3", L"show the picture under the cursor"},
+        {L"\nIn Far, while a picture is shown", nullptr},
+        {L"PgDn / PgUp", L"next / previous picture"},
+        {L"Home / End", L"first / last picture"},
+        {L"+  -  *  /", L"closer, farther, fit, real size"},
+        {L"Arrows", L"move a picture seen close"},
+        {L"Ins / Del", L"mark the file / take the mark off"},
+        {L"B", L"what is behind it"},
+        {L"Esc", L"back to the panels"},
+    };
+    if (app.popup_action == PopupAction::Keys) return choose(app, 0);
+    if (app.popup.kind == PopupKind::Message) return; // it waits for an answer, or has something to say
+    std::wstring text;
+    for (const auto& line : kList) {
+        std::wstring keys = line.keys;
+        if (line.what) {
+            keys.resize(std::max<size_t>(keys.size(), 24), L' ');
+            keys += line.what;
+        }
+        text += (text.empty() ? L"" : L"\n") + keys;
+    }
+    show_message(app, L"Keys", text, {L"OK"}, false, PopupAction::Keys);
+}
+
 // An entry or a button was picked: the popup goes, then its action runs.
 static void choose(App& app, int index) {
     const PopupAction action = app.popup_action;
     close_popup(app);
     switch (action) {
-    case PopupAction::OpenProfile: open_profile(app, index); break;
+    case PopupAction::OpenProfile: choose_profile_menu(app, index); break;
     case PopupAction::CloseWindow:
         if (index == 0) DestroyWindow(app.hwnd);
         break;
+    case PopupAction::Keys:
     case PopupAction::None: break;
     }
+    // Still nothing in the window: back to the menu.
+    if (window_empty(app) && app.popup.kind == PopupKind::None) show_profile_menu(app, true);
 }
 
 void popup_key(App& app, UINT vk, bool ctrl, bool shift) {
@@ -226,6 +298,16 @@ void popup_key(App& app, UINT vk, bool ctrl, bool shift) {
     };
 
     if (p.kind == PopupKind::Menu) {
+        // 1 to 9, then 0: the first ten entries, at once. Whatever is held with
+        // it: the keys that opened the menu may still be down.
+        const int digit = vk >= '0' && vk <= '9' ? static_cast<int>(vk - '0')
+                          : vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9 ? static_cast<int>(vk - VK_NUMPAD0)
+                                                                 : -1;
+        if (digit >= 0) {
+            const int index = (digit + 9) % 10;
+            if (index < count) choose(app, index);
+            return;
+        }
         switch (vk) {
         case VK_DOWN: move(p.current + 1); break;
         case VK_UP: move(p.current < 0 ? count - 1 : p.current - 1); break;
@@ -235,7 +317,12 @@ void popup_key(App& app, UINT vk, bool ctrl, bool shift) {
         case VK_SPACE:
             if (p.current >= 0) choose(app, p.current);
             break;
-        case VK_ESCAPE: close_popup(app); break;
+        case VK_ESCAPE:
+            if (window_empty(app))
+                DestroyWindow(app.hwnd); // there is nothing to go back to
+            else
+                close_popup(app);
+            break;
         default: break;
         }
         return;
@@ -307,7 +394,8 @@ void popup_mouse(App& app, UINT msg, WPARAM, LPARAM lp) {
         const bool left = msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK;
         if (menu) {
             // A click anywhere else puts the menu away, and is not a click on what is there.
-            if (!PtInRect(&l.box, pt)) {
+            // With nothing else in the window the menu stays.
+            if (!PtInRect(&l.box, pt) && !window_empty(app)) {
                 (left ? app.swallow_lbutton_up : app.swallow_rbutton_up) = true;
                 close_popup(app);
             }

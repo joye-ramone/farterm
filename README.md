@@ -115,11 +115,19 @@ build of Far or a newer one.
 ## Running
 
 ```bat
-farterm.exe                 the tabs from farterm.ini, or one tab with %COMSPEC%
+farterm.exe                 an empty window with a menu of the profiles in farterm.ini
+farterm.exe -p far          a tab with the profile "far"
+farterm.exe -p far -p cmd   several of them (--profile is the same as -p)
 farterm.exe far.exe         one tab running that command line
 ```
 
-Everything after the program name is the child's command line, as it is.
+A profile's name that has blanks in it goes in quotes. Everything after the
+profiles is a command line, taken as it is.
+
+Pick from the menu with the number before an entry (`1` to `9`, then `0`), with
+the arrow keys and `Enter`, or click; `Esc` closes the empty window. There is no menu when `open` in `[tabs]` lists the tabs to start
+with, when `command` in `[terminal]` says what to run, or when the file has no
+profiles at all: then it is one tab with `%COMSPEC%`.
 
 To see what a program really sends, set the environment variable
 `FARTERM_DUMP` to a file name before starting farterm: every byte that comes
@@ -129,8 +137,14 @@ from the programs in its tabs is appended to that file.
 
 All settings are in one ini file; farterm has no settings window. Copy
 `farterm.example.ini` to `farterm.ini` next to `farterm.exe`, or point the
-`FARTERM_CONFIG` environment variable at a file. The file is read once, at
-start. Every key is optional.
+`FARTERM_CONFIG` environment variable at a file. Every key is optional.
+
+The menu of the "+" (`Ctrl+Shift+T`) has two entries for the file. **Open
+settings** opens it in the program that opens `.ini` files; if there is no file
+yet, the example is copied first. **Reload settings** reads it again and puts it
+to use at once, in the open tabs too. Only the window's size in cells and the
+tabs to open matter at start alone; what `[far]` says reaches programs started
+from then on.
 
 **The font** is the setting that matters most, since the whole window is drawn
 with it, the bar included:
@@ -147,7 +161,7 @@ size = 12
 - `size` is in points, 6 to 72. Bold and italic come from the same family.
 - `Ctrl`+wheel changes the size for the running window only; it is not saved.
 
-Tab profiles, and which of them open at start:
+Tab profiles, and the default one:
 
 ```ini
 [profiles]
@@ -156,14 +170,31 @@ cmd  = cmd.exe
 pwsh = pwsh.exe -NoLogo
 
 [tabs]
-open = far, cmd
 new  = cmd
 ```
 
+`new` is the default profile: a right-click on the "+" opens it at once, and it
+is the one lit in the menu, so `Ctrl+Shift+T`, `Enter` opens it too. Left out,
+it is the first one. `open = far, cmd` opens those two at start instead of
+showing the menu.
+
 The example file lists every key with its default: window size in cells,
-history length, cursor blink, copy on select, the 16 colours, and
+history length, frames and the cursor (below), copy on select, the 16 colours, and
 `confirm_close` in `[tabs]`, which makes closing a window with several tabs
 ask first.
+
+Frames, such as those of Far's panels and dialogs, can be drawn in several ways;
+double lines stay double and single ones single. `lines` in `[frames]` is
+`normal` (the default), `tight`, `wide` or `bold`, and `corners` is
+`square` or `round`. Only the drawing differs: what programs send, and what is
+copied, stays the same.
+
+The cursor has six looks, `look` in `[cursor]`: `block` (the default), `soft` (a
+tint that leaves the text as it is), `half`, `outline`, `underline` and `bar`.
+`color` gives it a colour of its own; without one it takes the colour of the
+text it is on. A program that asks for a bar or an underline, as some editors
+do while text is typed in, gets that. In a window without the keyboard every
+look is the same thin gray frame.
 
 ### Keys
 
@@ -171,7 +202,8 @@ Every key goes to the program in the tab, except these:
 
 | Key | What it does |
 | --- | --- |
-| `Ctrl+Shift+T` / `Ctrl+Shift+W` | new tab / close tab |
+| `Ctrl+Shift+F1` | a list of these keys, and those of the picture view; again, or `Esc`, puts it away |
+| `Ctrl+Shift+T` / `Ctrl+Shift+W` | the menu of the "+" (profiles, settings, keys) / close tab |
 | `Ctrl+Shift+PgDn` / `Ctrl+Shift+PgUp` | next / previous tab |
 | `Ctrl+Shift+R` | name the tab (`Enter` keeps the name, `Esc` does not; an empty name gives the tab its own title back) |
 | `Ctrl+Shift+F` | search: type the text; `Enter` or `F3` goes to the match before, `Shift+Enter` or `Shift+F3` to the one after, `Esc` ends |
@@ -194,8 +226,10 @@ it.
 - The bar: drag a tab to move it, double-click it to name it, middle-click or
   its cross to close it. The bare part of the bar moves the window; a
   double-click there maximizes it.
-- Right-click the "+" for a menu of the profiles. Click an entry, or use the
-  arrow keys and `Enter`; `Esc` or a click elsewhere puts the menu away.
+- Click the "+" for a menu: the profiles, then the settings and the list of
+  keys. Click an entry, press its number, or use the arrow keys and `Enter`;
+  `Esc` or a click elsewhere puts the menu away. `Ctrl+Shift+T` shows the same
+  menu in the middle of the window. Right-click the "+" to open the default profile.
 - The strip at the right edge is the scrollbar.
 - The wheel scrolls the history. A program that asked for the mouse gets the
   wheel itself (Far, vim); a full-screen program that did not (`less`, `man`)
@@ -506,8 +540,9 @@ make farterm call on a server of the sender's choosing.
 | `src/terminal.*` | Screen state (libvterm), farterm's own compact history, re-wrap on resize, search, the `OSC` extensions. |
 | `src/renderer.*` | Direct2D drawing: fonts, the cell grid, the scrollbar, the picture. |
 | `src/bar.cpp` | The title bar: where its parts are and how they are drawn. |
-| `src/popup.cpp` | farterm's own menu and messages: layout, drawing, keys and mouse. |
-| `src/boxdraw.cpp` | Box and block characters as rectangles. |
+| `src/popup.cpp` | farterm's own menu and messages: layout, drawing, keys and mouse; the list of keys. |
+| `src/settings.cpp` | `farterm.ini` while farterm runs: opening it, and reloading it into the open window. |
+| `src/boxdraw.cpp` | Box and block characters as rectangles, and the looks of frames. |
 | `src/image.*` | Path checks and decoding on the thread pool: WIC, or `src/dds.*` for a DDS file. |
 | `src/dds.*` | The DDS decoder: DirectXTex reads the file, bcdec decodes its blocks on every processor. `src/bcdec_impl.cpp` and `src/directxtex_parts.cpp` are what the two need to be built. |
 | `src/config.*` | The ini file. |

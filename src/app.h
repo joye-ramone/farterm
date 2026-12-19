@@ -124,6 +124,7 @@ struct Overlay {
 struct Session {
     uint64_t     id = 0; // tag of this session's window messages
     std::wstring name;   // profile it was opened from: the tab's label until the program sets a title
+    bool         empty = false; // no program: the window is open, but nothing has been picked yet
     std::wstring custom_name; // the name the user gave the tab; wins over both
     HICON        icon_big = nullptr;   // the icon of the program it was started with, if it has one
     HICON        icon_small = nullptr;
@@ -225,7 +226,8 @@ struct Perf {
 // What choosing a popup's entry or button does.
 enum class PopupAction {
     None,        // a message that only tells something
-    OpenProfile, // a menu of the profiles: the entry is the tab to open
+    OpenProfile, // the menu of "+": a profile is opened as a tab, the entries after those are kMenuExtras
+    Keys,        // the list of keys
     CloseWindow, // the first button closes the window
 };
 
@@ -241,9 +243,9 @@ struct App {
     std::vector<std::unique_ptr<Session>> tabs;
     int          active = 0;
     uint64_t     next_session_id = 1;
-    std::wstring command;     // the command line farterm was started with, or the configured default
-    std::wstring new_command; // what "+" and Ctrl+Shift+T run...
-    std::wstring new_name;    // ...and the profile it came from, if any
+    std::wstring started_with; // the command line farterm was started with, if any
+    int          default_profile = 0; // in cfg.profiles: what a right-click on "+" opens
+    bool         own_profiles = false; // the ini file has profiles; if not, cfg.profiles is the default command
 
     bool      ready = false;
     bool      focused = false;
@@ -306,6 +308,12 @@ inline Session& cur(App& app) {
     return *app.tabs[static_cast<size_t>(app.active)];
 }
 
+// Nothing has been opened yet: the window holds the empty tab, which the bar
+// does not show, and the menu stays up until something is picked from it.
+inline bool window_empty(const App& app) {
+    return app.tabs.size() == 1 && app.tabs[0]->empty;
+}
+
 inline Session* find_session(App& app, uint64_t id) {
     for (const auto& s : app.tabs)
         if (s->id == id) return s.get();
@@ -327,6 +335,7 @@ void update_title(App& app);
 void grid_size(App& app, int& cols, int& rows);
 SIZE window_size_for_grid(App& app, int cols, int rows);
 void layout(App& app);
+void change_font(App& app, const std::wstring& family, float pt);
 void zoom(App& app, int steps);
 void toggle_fullscreen(App& app);
 void update_border(App& app);
@@ -365,14 +374,20 @@ void entry_char(App& app, wchar_t ch);
 void entry_key(App& app, UINT vk, bool ctrl, bool shift, const wchar_t* chars, int count);
 
 // popup.cpp - farterm's own menu and messages
-void show_menu(App& app, std::vector<std::wstring> items, int x, int y, PopupAction action);
+void show_menu(App& app, PopupState menu, PopupAction action);
 void show_message(App& app, const std::wstring& title, const std::wstring& text, std::vector<std::wstring> buttons,
                   bool error, PopupAction action);
 void show_start_error(App& app, const std::wstring& command);
+void toggle_keys(App& app);
 void close_popup(App& app);
 void popup_key(App& app, UINT vk, bool ctrl, bool shift);
 void popup_mouse(App& app, UINT msg, WPARAM wp, LPARAM lp);
 void popup_pointer_left(App& app);
+
+// settings.cpp - the settings file while farterm runs
+void apply_environment(App& app);
+void open_settings(App& app);
+void reload_settings(App& app);
 
 // overlay.cpp - the picture over the cells
 void clear_overlay(App& app, Session& s);
@@ -384,6 +399,7 @@ bool overlay_view(Session& s, OverlayView& view, const uint32_t* palette);
 
 // tabs.cpp - tabs, the taskbar icon and progress
 const TabProfile* find_profile(const Config& cfg, const std::wstring& name);
+void set_profiles(App& app);
 const std::wstring& tab_label(const Session& s);
 void move_tab(App& app, int from, int to);
 void update_icon(App& app);
@@ -391,7 +407,7 @@ void update_progress(App& app);
 void open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir = std::wstring());
 bool open_empty_tab(App& app);
 void open_profile(App& app, int index);
-void new_tab(App& app);
-void show_profile_menu(App& app);
+void choose_profile_menu(App& app, int index);
+void show_profile_menu(App& app, bool centred);
 void switch_tab(App& app, int index);
 void close_tab(App& app, int index);

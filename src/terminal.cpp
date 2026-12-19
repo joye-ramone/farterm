@@ -126,8 +126,6 @@ Terminal::~Terminal() {
 bool Terminal::init(int cols, int rows, const TerminalOptions& options, WriteFn write, void* user) {
     cols_ = cols;
     rows_ = rows;
-    default_fg_ = options.fg & 0xFFFFFF;
-    default_bg_ = options.bg & 0xFFFFFF;
     max_scrollback_ = static_cast<size_t>(std::max(0, options.scrollback));
     damage_rows_.assign(static_cast<size_t>(rows), 0);
     write_ = write;
@@ -160,14 +158,59 @@ bool Terminal::init(int cols, int rows, const TerminalOptions& options, WriteFn 
     vterm_screen_set_damage_merge(screen_, VTERM_DAMAGE_ROW);
     vterm_screen_reset(screen_, 1);
 
+    set_colors(options);
+    return true;
+}
+
+void Terminal::set_colors(const TerminalOptions& options) {
+    default_fg_ = options.fg & 0xFFFFFF;
+    default_bg_ = options.bg & 0xFFFFFF;
     for (int i = 0; i < 16; ++i) {
-        const VTermColor c = make_color(options.palette[i] & 0xFFFFFF);
+        palette_[i] = options.palette[i] & 0xFFFFFF;
+        const VTermColor c = make_color(palette_[i]);
         vterm_state_set_palette_color(state_, i, &c);
     }
     const VTermColor fg = make_color(default_fg_);
     const VTermColor bg = make_color(default_bg_);
     vterm_screen_set_default_colors(screen_, &fg, &bg);
-    return true;
+}
+
+void Terminal::set_options(const TerminalOptions& options) {
+    const uint32_t old_fg = default_fg_;
+    const uint32_t old_bg = default_bg_;
+    uint32_t       old_palette[16];
+    std::copy(std::begin(palette_), std::end(palette_), old_palette);
+    set_colors(options);
+
+    // The screen remembers which colour of the sixteen a cell has, the history
+    // only what that looked like: there the old value stands for the colour.
+    const auto renew = [&](uint32_t& field, uint32_t old_default, uint32_t new_default) {
+        const uint32_t rgb = field & 0xFFFFFF;
+        uint32_t       now = rgb;
+        if (rgb == old_default) {
+            now = new_default;
+        } else {
+            for (int i = 0; i < 16; ++i)
+                if (old_palette[i] == rgb) {
+                    now = palette_[i];
+                    break;
+                }
+        }
+        field = (field & 0xFF000000) | now;
+    };
+    if (old_fg != default_fg_ || old_bg != default_bg_ || !std::equal(std::begin(palette_), std::end(palette_), old_palette))
+        for (HistoryLine& line : scrollback_)
+            for (HistoryCell& cell : line.cells) {
+                renew(cell.fg_attrs, old_fg, default_fg_);
+                renew(cell.bg_width, old_bg, default_bg_);
+            }
+
+    max_scrollback_ = static_cast<size_t>(std::max(0, options.scrollback));
+    while (scrollback_.size() > max_scrollback_) {
+        scrollback_.pop_front();
+        ++sb_dropped_;
+    }
+    scroll_offset_ = std::min(scroll_offset_, static_cast<int>(scrollback_.size()));
 }
 
 void Terminal::feed(const char* data, size_t len) {

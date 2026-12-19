@@ -203,12 +203,23 @@ void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp) {
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
 
+    // Ctrl+Shift+F1: the list of keys, whatever else is on the screen.
+    if (down && ctrl && shift && !alt && vk == VK_F1) {
+        app.swallow_up_vk = vk;
+        if (!held) toggle_keys(app);
+        return;
+    }
+
     // A menu or a message is up: the keys are its own.
     if (app.popup.kind != PopupKind::None) {
-        if (!down) return;
-        app.swallow_up_vk = vk; // the popup may go with this key; its release is not the application's
-        if (vk != VK_PACKET) popup_key(app, vk, ctrl, shift);
-        return;
+        if (down) {
+            app.swallow_up_vk = vk; // the popup may go with this key; its release is not the application's
+            if (vk != VK_PACKET) popup_key(app, vk, ctrl, shift);
+            return;
+        }
+        // The application saw Ctrl and Shift go down for the shortcut that
+        // opened the popup: it has to see them come up again.
+        if (!is_modifier_key(vk)) return;
     }
 
     // A name or a search text is being typed in the bar: the keys are its own.
@@ -248,7 +259,7 @@ void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp) {
         if (held) return;
         const int count_tabs = static_cast<int>(app.tabs.size());
         switch (vk) {
-        case 'T': new_tab(app); break;
+        case 'T': show_profile_menu(app, true); break;
         case 'W': close_tab(app, app.active); break; // may close the window
         case 'F': start_find(app); break;
         case 'R': start_rename(app, app.active); break;

@@ -5,6 +5,7 @@
 #include "renderer.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -73,7 +74,11 @@ bool Renderer::draw_box_char(uint32_t cp, int x0, int y0, int w, uint32_t rgb) {
     const int h = cell_h_;
     const int x1 = x0 + w;
     const int y1 = y0 + h;
-    const int t = box_stroke_;
+    // Thickness of a light line and the space inside a double one.
+    int g = box_gap_;
+    if (frame_lines_ == FrameLines::Tight) g = box_stroke_;
+    if (frame_lines_ == FrameLines::Wide) g = std::max(g, std::min(cell_w_ / 2, cell_w_ - 2 - 2 * box_stroke_));
+    const int t = frame_lines_ == FrameLines::Bold ? std::clamp((cell_w_ - 2 - g) / 2, box_stroke_, 2 * box_stroke_) : box_stroke_;
 
     const auto rect = [&](int left, int top, int right, int bottom) {
         if (right > left && bottom > top)
@@ -145,12 +150,63 @@ bool Renderer::draw_box_char(uint32_t cp, int x0, int y0, int w, uint32_t rgb) {
     }
 
     // --- Lines made of arms ---
-    const uint8_t arms = kBoxArms[cp - 0x2500];
+    uint8_t arms = kBoxArms[cp - 0x2500];
+    if (frame_round_ && cp >= 0x256D && cp <= 0x2570) { // the characters that are round already: to match
+        constexpr uint8_t kArcs[4] = {box(0, 1, 0, 1), box(1, 0, 0, 1), box(1, 0, 1, 0), box(0, 1, 1, 0)};
+        arms = kArcs[cp - 0x256D];
+    }
     if (arms == 0) return false;
     const int L = arms & 3;
     const int R = (arms >> 2) & 3;
     const int U = (arms >> 4) & 3;
     const int D = (arms >> 6) & 3;
+
+    // A round corner: a line from the left or right edge of the cell that turns
+    // into one to the top or bottom edge. Its square corner would be at (px, py).
+    const auto turn = [&](int px, int py, float radius) {
+        const float cx = static_cast<float>(px) + static_cast<float>(t) / 2; // the middle of either line
+        const float cy = static_cast<float>(py) + static_cast<float>(t) / 2;
+        const float ox = R ? cx + radius : cx - radius; // of the circle
+        const float oy = D ? cy + radius : cy - radius;
+        const int   left = R ? px : static_cast<int>(std::floor(ox));
+        const int   right = R ? static_cast<int>(std::ceil(ox)) : px + t;
+        const int   top = D ? py : static_cast<int>(std::floor(oy));
+        const int   bottom = D ? static_cast<int>(std::ceil(oy)) : py + t;
+        target_->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(left), static_cast<float>(top), static_cast<float>(right),
+                                                 static_cast<float>(bottom)),
+                                     D2D1_ANTIALIAS_MODE_ALIASED);
+        const D2D1_ANTIALIAS_MODE mode = target_->GetAntialiasMode(); // straight lines need none; this one does
+        target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        target_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ox, oy), radius, radius), brush_.Get(), static_cast<float>(t));
+        target_->SetAntialiasMode(mode);
+        target_->PopAxisAlignedClip();
+        // Straight on to the edges of the cell.
+        rect(R ? right : x0, py, R ? x1 : left, py + t);
+        rect(px, D ? bottom : y0, px + t, D ? y1 : top);
+    };
+    // As round as there is room for between the corner and those edges.
+    const auto room = [&](int px, int py) {
+        const float cx = static_cast<float>(px) + static_cast<float>(t) / 2;
+        const float cy = static_cast<float>(py) + static_cast<float>(t) / 2;
+        return std::min(R ? static_cast<float>(x1) - cx : cx - static_cast<float>(x0),
+                        D ? static_cast<float>(y1) - cy : cy - static_cast<float>(y0));
+    };
+    if (frame_round_ && (L == 0) != (R == 0) && (U == 0) != (D == 0) && L + R == U + D) {
+        if (L + R == 1) {
+            const int px = x0 + (w - t) / 2;
+            const int py = y0 + (h - t) / 2;
+            turn(px, py, room(px, py));
+            return true;
+        }
+        if (L + R == 3) {
+            const int   near_x = x0 + (w - (2 * t + g)) / 2, far_x = near_x + t + g;
+            const int   near_y = y0 + (h - (2 * t + g)) / 2, far_y = near_y + t + g;
+            const float inner = room(R ? far_x : near_x, D ? far_y : near_y);
+            turn(R ? far_x : near_x, D ? far_y : near_y, inner);
+            turn(R ? near_x : far_x, D ? near_y : far_y, inner + static_cast<float>(t + g)); // around the same point
+            return true;
+        }
+    }
 
     if (L != 3 && R != 3 && U != 3 && D != 3) {
         // Light and heavy only. Every arm runs from its edge to the far side of
@@ -172,7 +228,6 @@ bool Renderer::draw_box_char(uint32_t cp, int x0, int y0, int w, uint32_t rgb) {
     // Double lines (mixed with light ones only; Unicode has no heavy+double).
     // Two strokes `a` and `b` per direction with a gap between them; a light
     // stroke `m` runs down the middle of that gap.
-    const int g = box_gap_;
     const int xa = x0 + (w - (2 * t + g)) / 2, xae = xa + t, xb = xae + g, xbe = xb + t;
     const int ya = y0 + (h - (2 * t + g)) / 2, yae = ya + t, yb = yae + g, ybe = yb + t;
     const int xm = x0 + (w - t) / 2, xme = xm + t;

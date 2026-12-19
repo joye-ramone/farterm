@@ -54,6 +54,30 @@ static std::wstring program_path(const std::wstring& command) {
     }
 }
 
+// Works out what "+" offers and what it opens by itself: after the settings
+// were read. Without any profile in them there is one, the default command: what
+// farterm was started with, else `command` from the file, else the system shell.
+void set_profiles(App& app) {
+    Config&      cfg = app.cfg;
+    std::wstring command = app.started_with.empty() ? cfg.command : app.started_with;
+    app.own_profiles = !cfg.profiles.empty();
+    app.default_profile = 0;
+    if (!app.own_profiles) {
+        if (command.empty()) {
+            wchar_t     comspec[MAX_PATH];
+            const DWORD n = GetEnvironmentVariableW(L"COMSPEC", comspec, MAX_PATH);
+            command = (n > 0 && n < MAX_PATH) ? comspec : L"cmd.exe";
+        }
+        std::wstring name = program_path(command);
+        if (name.empty()) name = command;
+        name.erase(0, name.find_last_of(L"\\/") + 1); // npos + 1 is 0
+        name.resize(std::min(name.size(), name.find_last_of(L'.')));
+        cfg.profiles.push_back(TabProfile{std::move(name), std::move(command)});
+    } else if (const TabProfile* profile = find_profile(cfg, cfg.new_tab)) {
+        app.default_profile = static_cast<int>(profile - cfg.profiles.data());
+    }
+}
+
 static void load_icons(Session& s, const std::wstring& command) {
     const std::wstring path = program_path(command);
     if (!path.empty()) ExtractIconExW(path.c_str(), 0, &s.icon_big, &s.icon_small, 1);
@@ -132,7 +156,9 @@ void open_tab(App& app, const std::wstring& command, const std::wstring& name, c
 
     load_icons(*s, command);
 
-    if (!app.tabs.empty()) {
+    if (window_empty(app)) {
+        app.tabs.clear(); // its place is taken
+    } else if (!app.tabs.empty()) {
         end_entry(app, true);
         clear_selection(app);
         if (app.focused) cur(app).term.focus(false);
@@ -148,21 +174,20 @@ void open_tab(App& app, const std::wstring& command, const std::wstring& name, c
     update_progress(app);
 }
 
-// A tab with no program in it. Only for a window that could start nothing:
-// the message that says so has to be shown over something.
+// A tab with no program in it, for a window in which nothing has been opened
+// yet: the menu, or the message that something could not be started, has to be
+// shown over something. The first tab opened takes its place.
 bool open_empty_tab(App& app) {
     int cols, rows;
     grid_size(app, cols, rows);
     auto s = std::make_unique<Session>();
     s->id = app.next_session_id++;
     if (!s->term.init(cols, rows, app.cfg.term, pty_write, s.get())) return false;
+    s->empty = true;
+    s->term.feed("\x1b[?25l", 6); // no cursor
     app.tabs.push_back(std::move(s));
     app.active = static_cast<int>(app.tabs.size()) - 1;
     return true;
-}
-
-void new_tab(App& app) {
-    open_tab(app, app.new_command, app.new_name, new_tab_dir(app));
 }
 
 void open_profile(App& app, int index) {
@@ -171,11 +196,29 @@ void open_profile(App& app, int index) {
     open_tab(app, profile.command, profile.name, new_tab_dir(app));
 }
 
-// Right-click on the "+": a menu of the configured profiles, hanging from it.
-void show_profile_menu(App& app) {
-    std::vector<std::wstring> names;
-    for (const TabProfile& profile : app.cfg.profiles) names.push_back(profile.name);
-    show_menu(app, std::move(names), bar_layout(app).new_x, app.renderer.bar_px(), PopupAction::OpenProfile);
+// The menu of "+" and Ctrl+Shift+T: the profiles, and what else there is to do
+// with farterm itself. It hangs from the "+" that was clicked, or is in the
+// middle of the window. Enter at once opens the default profile.
+void show_profile_menu(App& app, bool centred) {
+    PopupState menu;
+    for (const TabProfile& profile : app.cfg.profiles) menu.items.push_back(profile.name);
+    menu.split = static_cast<int>(menu.items.size());
+    menu.items.insert(menu.items.end(), {L"Open settings", L"Reload settings", L"Keys\tCtrl+Shift+F1"});
+    menu.current = app.default_profile;
+    menu.centred = centred;
+    menu.x = bar_layout(app).new_x;
+    menu.y = app.renderer.bar_px();
+    show_menu(app, std::move(menu), PopupAction::OpenProfile);
+}
+
+// An entry of that menu was picked.
+void choose_profile_menu(App& app, int index) {
+    switch (index - static_cast<int>(app.cfg.profiles.size())) {
+    case 0: open_settings(app); break;
+    case 1: reload_settings(app); break;
+    case 2: toggle_keys(app); break;
+    default: open_profile(app, index); break;
+    }
 }
 
 void switch_tab(App& app, int index) {

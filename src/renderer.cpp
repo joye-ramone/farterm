@@ -42,11 +42,14 @@ bool Renderer::set_dpi(UINT dpi) {
     return false;
 }
 
-bool Renderer::set_font_pt(float font_pt) {
-    const float old = font_pt_;
+bool Renderer::set_font(const std::wstring& family, float font_pt) {
+    const std::wstring old_family = family_;
+    const float        old_pt = font_pt_;
+    family_ = family;
     font_pt_ = font_pt;
     if (build_fonts()) return true;
-    font_pt_ = old;
+    family_ = old_family;
+    font_pt_ = old_pt;
     return false;
 }
 
@@ -494,6 +497,23 @@ void Renderer::draw_info(const Terminal& term, const OverlayView& ov, POINT orig
     }
 }
 
+// Part `percent` of the way from one colour to another.
+static uint32_t mix(uint32_t from, uint32_t to, uint32_t percent) {
+    uint32_t out = 0;
+    for (int shift = 0; shift <= 16; shift += 8) {
+        const uint32_t a = from >> shift & 0xFF;
+        const uint32_t b = to >> shift & 0xFF;
+        out |= (a * (100 - percent) + b * percent) / 100 << shift;
+    }
+    return out;
+}
+
+// Black or white, whichever can be read on that colour.
+static uint32_t readable_on(uint32_t rgb) {
+    const uint32_t light = (rgb >> 16 & 0xFF) * 299 + (rgb >> 8 & 0xFF) * 587 + (rgb & 0xFF) * 114;
+    return light >= 128000 ? 0x000000 : 0xFFFFFF;
+}
+
 void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
     if (!ensure_target()) return;
     const bool               focused = frame.focused;
@@ -511,13 +531,17 @@ void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
 
     const int cursor_row = term.cursor_visible() && frame.cursor_on ? term.cursor_view_row() : -1;
     const int cursor_col = std::min(term.cursor_col(), cols - 1);
+    // A bar or an underline the program asked for is what it gets.
+    const CursorLook look = term.cursor_shape() == CursorShape::Underline ? CursorLook::Underline
+                            : term.cursor_shape() == CursorShape::Bar     ? CursorLook::Bar
+                                                                          : frame.cursor_look;
 
     LARGE_INTEGER t0{}, t1{}, t2{}, freq{};
     if (timed_) QueryPerformanceCounter(&t0);
 
     target_->BeginDraw();
     target_->SetTransform(D2D1::Matrix3x2F::Identity());
-    const bool has_bar = bar_px() > 0 && frame.bar.tabs && !frame.bar.tabs->empty();
+    const bool has_bar = bar_px() > 0 && frame.bar.tabs;
     if (!only_rows) {
         target_->Clear(color(term.default_bg()));
         if (has_bar && !bar_over_) draw_bar(frame.bar, focused);
@@ -554,12 +578,27 @@ void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
             }
         }
 
-        const bool has_cursor = r == cursor_row;
-        if (has_cursor && focused && term.cursor_shape() == CursorShape::Block) {
-            CellView& cell = row_[static_cast<size_t>(cursor_col)];
-            invert(cell);
-            if (cell.width == 2 && cursor_col + 1 < cols) invert(row_[static_cast<size_t>(cursor_col) + 1]);
-        }
+        const bool     has_cursor = r == cursor_row;
+        const uint32_t cursor_rgb = frame.cursor_colored ? frame.cursor_color : row_[static_cast<size_t>(cursor_col)].fg;
+        const int      cursor_cells = row_[static_cast<size_t>(cursor_col)].width == 2 && cursor_col + 1 < cols ? 2 : 1;
+        // The cell as it is inside a block: a colour of its own, or the text's and the background's swapped.
+        const auto under_block = [&] {
+            for (int c = cursor_col; c < cursor_col + cursor_cells; ++c) {
+                CellView& cell = row_[static_cast<size_t>(c)];
+                if (frame.cursor_colored) {
+                    cell.bg = cursor_rgb;
+                    cell.fg = readable_on(cursor_rgb);
+                } else {
+                    invert(cell);
+                }
+            }
+        };
+        if (has_cursor && focused && look == CursorLook::Block) under_block();
+        if (has_cursor && focused && look == CursorLook::Soft)
+            for (int c = cursor_col; c < cursor_col + cursor_cells; ++c) {
+                CellView& cell = row_[static_cast<size_t>(c)];
+                cell.bg = mix(cell.bg, cursor_rgb, 40);
+            }
 
         // Every row is confined to its own band, in a full frame too. A glyph
         // taller than the line box is cut there instead of leaking into the next
@@ -572,15 +611,31 @@ void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
 
         if (has_cursor) {
             const float    x = ox + static_cast<float>(cursor_col) * cw;
-            const uint32_t fg = row_[static_cast<size_t>(cursor_col)].fg;
+            const float    w = cw * static_cast<float>(cursor_cells);
+            const auto     frame_around = [&](uint32_t rgb, float t) {
+                fill(x, y, w, t, rgb);
+                fill(x, y + ch - t, w, t, rgb);
+                fill(x, y + t, t, ch - 2 * t, rgb);
+                fill(x + w - t, y + t, t, ch - 2 * t, rgb);
+            };
             if (!focused) {
-                brush_->SetColor(color(term.default_fg()));
-                target_->DrawRectangle(D2D1::RectF(x + 0.5f, y + 0.5f, x + cw - 0.5f, y + ch - 0.5f), brush_.Get(), 1.0f);
-            } else if (term.cursor_shape() == CursorShape::Underline) {
+                frame_around(term.default_fg(), 1.0f); // thin and gray, whatever the look: the keyboard is elsewhere
+            } else if (look == CursorLook::Outline) {
+                frame_around(cursor_rgb, static_cast<float>(std::max(2, cell_w_ / 6)));
+            } else if (look == CursorLook::Underline) {
                 const float t = static_cast<float>(std::max(2, cell_h_ / 8));
-                fill(x, y + ch - t, cw, t, fg);
-            } else if (term.cursor_shape() == CursorShape::Bar) {
-                fill(x, y, static_cast<float>(std::max(1, cell_w_ / 6)), ch, fg);
+                fill(x, y + ch - t, w, t, cursor_rgb);
+            } else if (look == CursorLook::Bar) {
+                const int least = term.cursor_shape() == CursorShape::Bar ? 1 : 2;
+                fill(x, y, static_cast<float>(std::max(least, cell_w_ / 6)), ch, cursor_rgb);
+            } else if (look == CursorLook::Half) {
+                // The row once more, as it is inside a block, in the lower half of the cell only.
+                under_block();
+                const float top = y + std::floor(ch / 2);
+                target_->PushAxisAlignedClip(D2D1::RectF(x, top, x + w, y + ch), D2D1_ANTIALIAS_MODE_ALIASED);
+                target_->Clear(color(term.default_bg()));
+                draw_row(term, cols, ox, y);
+                target_->PopAxisAlignedClip();
             }
         }
         target_->PopAxisAlignedClip();

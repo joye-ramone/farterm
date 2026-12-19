@@ -119,6 +119,8 @@ public:
     // `write` receives bytes the terminal must send to the child (query replies,
     // mouse and focus reports).
     bool init(int cols, int rows, const TerminalOptions& options, WriteFn write, void* user);
+    // Other colours and another limit for the history, for what is there already too.
+    void set_options(const TerminalOptions& options);
     void feed(const char* data, size_t len);
     void resize(int cols, int rows);
 
@@ -252,8 +254,10 @@ private:
 
     int cols_ = 0;
     int rows_ = 0;
+    void     set_colors(const TerminalOptions& options);
     uint32_t default_fg_ = 0xC0C0C0;
     uint32_t default_bg_ = 0x000000;
+    uint32_t palette_[16] = {};
 
     VTermPos    cursor_{0, 0};
     bool        cursor_visible_ = true;

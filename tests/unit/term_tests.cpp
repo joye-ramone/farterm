@@ -1154,7 +1154,39 @@ struct TestCase {
     void (*run)();
 };
 
+void test_new_options() {
+    Term x(10, 2, 4);
+    x.feed("\x1b[31mred\x1b[0m one\r\n\x1b[38;2;1;2;3mown\x1b[0m\r\n\x1b[31mlast\x1b[0m\r\nend");
+    CHECK_EQ(x.t.history_size(), 2);
+    TerminalOptions options;
+    options.fg = 0x111111;
+    options.bg = 0x222222;
+    options.palette[1] = 0x333333;
+    options.scrollback = 4;
+    x.t.set_options(options);
+    CellView cell;
+    x.t.get_cell(0, 0, cell); // the screen: a colour of the sixteen, then the default ones
+    CHECK_EQ(cell.fg, 0x333333u);
+    CHECK_EQ(cell.bg, 0x222222u);
+    x.t.get_cell(1, 0, cell);
+    CHECK_EQ(cell.fg, 0x111111u);
+    x.t.scroll_to(2);
+    x.t.get_cell(0, 0, cell); // the history: the same, and a colour of the program's own is left alone
+    CHECK_EQ(cell.fg, 0x333333u);
+    CHECK_EQ(cell.bg, 0x222222u);
+    x.t.get_cell(0, 4, cell);
+    CHECK_EQ(cell.fg, 0x111111u);
+    x.t.get_cell(1, 0, cell);
+    CHECK_EQ(cell.fg, 0x010203u);
+    options.scrollback = 1; // a shorter history: the oldest lines go, and the view follows
+    x.t.set_options(options);
+    CHECK_EQ(x.t.history_size(), 1);
+    CHECK_EQ(x.t.scroll_offset(), 1);
+    CHECK_EQ(view_text(x.t, 0), std::string("own"));
+}
+
 const TestCase kTests[] = {
+    {"new options", test_new_options},
     {"text and colours", test_text_and_colours},
     {"wide characters", test_wide_characters},
     {"cursor", test_cursor},

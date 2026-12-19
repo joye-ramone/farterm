@@ -20,8 +20,8 @@
 #   {HIT:x:y} {STATE:n} {ICON:n} {CLOSE} {NCMOVE:ht} {NCDOWN:ht} {NCUP:ht} {NCDBL:ht:x:y}
 #   {VK:n}        a plain key, by virtual-key number
 #   {KEYDOWN:n} {REPEAT:n:times:ms} {KEYUP:n}   a key held down: pressed, repeating every so many ms, let go
-#   {RCLICKPLUS}  right-click the "+" of the title bar, wherever it is: its menu opens
-#   {MENUITEM:n}  click entry n (from 0) of the menu {RCLICKPLUS} opened
+#   {CLICKPLUS}   click the "+" of the title bar, wherever it is: its menu opens      {RCLICKPLUS}  right-click it
+#   {MENUITEM:n}  click entry n (from 0) of the menu {CLICKPLUS} opened: one of the profiles
 #   {WINDOWS:n}   print the visible windows of the program as "windows<n>: <count> <classes>"
 #
 # The keys are posted, not pressed. {CTRL:vk} and the like therefore reach the
@@ -278,14 +278,14 @@ try {
             elseif ($name -eq 'REPEAT') { for ($q = 0; $q -lt [int]$arg2; $q++) { [W]::KeyEdge($h, [uint32]$arg, $true, $true); Start-Sleep -Milliseconds ([int]$arg3) } }
             elseif ($name -eq 'VK') { [W]::Key($h, [uint32]$arg, $false) }
             elseif ($name -eq 'WINDOWS') { "windows$($arg): " + [W]::Windows([uint32]$p.Id) }
-            elseif ($name -eq 'RCLICKPLUS') {
+            elseif ($name -eq 'RCLICKPLUS' -or $name -eq 'CLICKPLUS') {
                 # The bar ends where a point in the middle of the window stops being "caption";
                 # the tabs and the "+" (as wide as the bar is high) end where "client" does.
                 $cr1 = New-Object W+RECT; [void][W]::GetClientRect($h, [ref]$cr1)
                 $barH = 4; while ($barH -lt 200 -and [W]::Hit($h, [int]($cr1.R / 2), $barH) -eq 2) { $barH++ }
                 $plusEnd = 0; while ($plusEnd -lt $cr1.R -and [W]::Hit($h, $plusEnd, [int]($barH / 2)) -eq 1) { $plusEnd++ }
                 "plus: bar=$barH end=$plusEnd"
-                $rest = "{RCLICK:$($plusEnd - [int]($barH / 2)):$([int]($barH / 2))}" + $rest
+                $rest = "{$($name -replace 'PLUS'):$($plusEnd - [int]($barH / 2)):$([int]($barH / 2))}" + $rest
             }
             elseif ($name -eq 'MENUITEM') { $rest = "{CLICK:$($plusEnd):$($barH + 1 + [int]$arg * $barH + [int]($barH / 2))}" + $rest }
             elseif ($name -eq 'STATE') { "state$($arg): " + [W]::State($h) }

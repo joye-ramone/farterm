@@ -11,6 +11,18 @@ struct TabProfile {
     std::wstring command;
 };
 
+// How the cursor looks where the program in the tab has not asked for a bar or
+// an underline itself.
+enum class CursorLook { Block, Soft, Half, Outline, Underline, Bar };
+
+// How the lines of frames are drawn. Single ones stay single, double ones double.
+enum class FrameLines {
+    Normal,
+    Tight, // the two lines of a double one closer together
+    Wide,  // ...further apart
+    Bold,  // every line twice as thick
+};
+
 // Settings read from farterm.ini (see farterm.example.ini for every key).
 struct Config {
     std::wstring    font_family;           // empty = built-in list (Cascadia Mono, Consolas, Courier New)
@@ -18,6 +30,11 @@ struct Config {
     int             cols = 120;            // initial window size, in cells
     int             rows = 30;
     TerminalOptions term;                  // colours and history size
+    FrameLines      frame_lines = FrameLines::Normal;
+    bool            frame_round = false;   // round corners
+    CursorLook      cursor_look = CursorLook::Block;
+    bool            cursor_colored = false; // in cursor_color; otherwise in the colour of the text it is on
+    uint32_t        cursor_color = 0;
     bool            cursor_blink = true;
     int             cursor_blink_ms = 0;   // half period; 0 = the system caret rate
     bool            copy_on_select = false;
@@ -27,10 +44,13 @@ struct Config {
     int             far_view_pause = 200;  // [far] view_pause: in an archive, how long the keys rest before the picture is taken out, ms
 
     std::vector<TabProfile>   profiles;    // [profiles], in file order
-    std::vector<std::wstring> open;        // [tabs] open: profiles opened at start
-    std::wstring              new_tab;     // [tabs] new: profile that "+" opens
+    std::vector<std::wstring> open;        // [tabs] open: profiles opened at start; none = the menu of them
+    std::wstring              new_tab;     // [tabs] new: the profile a right-click on "+" opens
 };
 
-// Reads the file named by %FARTERM_CONFIG%, or else farterm.ini next to the
-// executable. A missing file, an unknown key or a bad value just leaves the default.
-Config load_config();
+// The file named by %FARTERM_CONFIG%, or else farterm.ini next to the executable.
+std::wstring config_path();
+
+// Reads that file. An unknown key or a bad value just leaves the default, and so
+// does a missing file; false says that there was none, or that it could not be read.
+bool load_config(Config& cfg);

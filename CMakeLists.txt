@@ -96,6 +96,7 @@ add_executable(farterm WIN32
     src/dds.cpp
     src/terminal.cpp
     src/renderer.cpp
+    src/settings.cpp
     src/bar.cpp
     src/popup.cpp
     src/boxdraw.cpp
