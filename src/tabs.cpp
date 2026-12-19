@@ -179,6 +179,11 @@ static std::string new_code() {
 
 // `command` is as written in the settings: it may have %VARIABLES% in it.
 void open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir) {
+    if (app.ready && !app.environment.empty()) { // PATH may have changed since the tab before
+        Environment now = system_environment();
+        follow_environment(app.environment, now);
+        if (!now.empty()) app.environment = std::move(now);
+    }
     const std::wstring line = expand_variables(command);
 
     int cols, rows;
@@ -291,6 +296,23 @@ void switch_tab(App& app, int index) {
     invalidate_all(app);
 }
 
+// Ends the program of a tab that is gone from the window, on a thread of its
+// own: one that does not end when its console is closed is waited for, for some
+// seconds, and the window must not stand still for that.
+void end_session(App& app, std::unique_ptr<Session> s) {
+    std::erase_if(app.ending, [](HANDLE thread) {
+        return WaitForSingleObject(thread, 0) == WAIT_OBJECT_0 && CloseHandle(thread);
+    });
+    const auto run = [](void* session) -> DWORD {
+        delete static_cast<Session*>(session);
+        return 0;
+    };
+    if (const HANDLE thread = CreateThread(nullptr, 0, run, s.get(), 0, nullptr)) {
+        (void)s.release(); // the thread's now
+        app.ending.push_back(thread);
+    }
+}
+
 // Closing a tab ends its child process. The last tab takes the window with it.
 void close_tab(App& app, int index) {
     if (index < 0 || index >= static_cast<int>(app.tabs.size())) return;
@@ -311,6 +333,7 @@ void close_tab(App& app, int index) {
     }
     const bool was_active = index == app.active;
     release_console_window(*app.tabs[static_cast<size_t>(index)]);
+    end_session(app, std::move(app.tabs[static_cast<size_t>(index)]));
     app.tabs.erase(app.tabs.begin() + index);
     if (index < app.active || app.active >= static_cast<int>(app.tabs.size())) --app.active;
     if (was_active && app.focused) cur(app).term.focus(true);

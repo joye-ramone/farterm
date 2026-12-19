@@ -226,6 +226,7 @@ void apply(Config& cfg, const std::wstring& section, const std::wstring& name, c
             parse_look(value, kCorners, cfg.frame_round);
     } else if (section == L"selection") {
         if (key == L"copy_on_select") parse_bool(value, cfg.copy_on_select);
+        else if (key == L"confirm_paste") parse_bool(value, cfg.confirm_paste);
     } else if (section == L"terminal") {
         if (key == L"scrollback")
             parse_int(value, 0, 1000000, cfg.term.scrollback);

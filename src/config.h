@@ -41,6 +41,7 @@ struct Config {
     bool            cursor_blink = true;
     int             cursor_blink_ms = 0;   // half period; 0 = the system caret rate
     bool            copy_on_select = false;
+    bool            confirm_paste = true;  // ask before pasting several lines, where each would be run
     bool            confirm_close = false; // ask before closing a window with several tabs
     std::wstring    command;               // what a tab runs; empty = %COMSPEC%
     bool            far_view = true;       // [far] view: F3 on a picture in Far shows it (the plugin does)

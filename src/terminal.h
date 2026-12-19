@@ -166,6 +166,8 @@ public:
     // True while the application asked for mouse reports (Far always does).
     bool mouse_reporting() const { return mouse_mode_ != VTERM_PROP_MOUSE_NONE; }
     bool alt_screen() const { return alt_screen_; }
+    // The program wants pasted text as one block, between two marks (CSI ?2004h).
+    bool takes_blocks();
 
     // A program that takes the mouse may say what the history is to it
     // (OSC 9999;scroll;N - Far's plugin does): 0, the whole window is its own
@@ -257,6 +259,8 @@ private:
 
     WriteFn write_ = nullptr;
     void*   write_user_ = nullptr;
+    bool    asking_ = false;   // see takes_blocks
+    bool    answered_ = false;
 
     int cols_ = 0;
     int rows_ = 0;

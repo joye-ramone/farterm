@@ -1269,7 +1269,19 @@ void Terminal::parse_image_osc() {
 
 void Terminal::on_output(const char* s, size_t len, void* user) {
     auto* self = static_cast<Terminal*>(user);
-    if (self->write_) self->write_(s, len, self->write_user_);
+    if (self->asking_)
+        self->answered_ = true;
+    else if (self->write_)
+        self->write_(s, len, self->write_user_);
+}
+
+// libvterm keeps the mode to itself, but writes the mark only when it is on.
+bool Terminal::takes_blocks() {
+    asking_ = true;
+    answered_ = false;
+    vterm_keyboard_start_paste(vt_);
+    asking_ = false;
+    return answered_;
 }
 
 int Terminal::on_damage(VTermRect rect, void* user) {

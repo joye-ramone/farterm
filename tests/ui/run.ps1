@@ -138,6 +138,15 @@ function New-FarSetup([string]$Left = 'pictures') {
     $command
 }
 
+# The small programs in child.cs, as an exe.
+function Get-Child {
+    $source = Get-Item "$PSScriptRoot\child.cs"; $made = "$WorkDir\child.exe"
+    if (-not (Test-Path $made) -or (Get-Item $made).LastWriteTime -lt $source.LastWriteTime) {
+        Add-Type -TypeDefinition ([IO.File]::ReadAllText($source.FullName)) -OutputAssembly $made -OutputType ConsoleApplication
+    }
+    $made
+}
+
 # How many of a photograph's pixels (every third one each way is looked at) are the test picture's orange.
 function Get-OrangeCount([string]$Path) {
     Add-Type -AssemblyName System.Drawing
@@ -371,6 +380,39 @@ $tests['closing the last tab ends the program'] = {
 $menuProfiles = @('c = cmd.exe /k prompt $G', 'two = cmd.exe /k echo two>>ran.txt& title TAB-TWO', 'bad = no-such-program-farterm-test.exe')
 function Clear-Ran { Remove-Item "$WorkDir\ran.txt" -ErrorAction SilentlyContinue }
 function Get-Ran { if (Test-Path "$WorkDir\ran.txt") { @(Get-Content "$WorkDir\ran.txt").Count } else { 0 } }
+
+$tests['tabs: closing one whose program does not end'] = {
+    # Windows ends it after some seconds; the window goes on at once, with the other tab.
+    $ini = New-Ini 'stubborn.ini' @("s = `"$(Get-Child)`" stubborn", 'c = cmd.exe /k "title OTHER& prompt $G"') 's, c'
+    $r = Invoke-Drive 'stubborn' $ini '{ANSWERS:1}{CTRLSHIFT:87}{ANSWERS:2}{SLEEP:200}' -StartTitle 'STUBBORN' -StartWaitMs 500
+    $script:last = $r
+    if ("$r" -notmatch 'answers2: (\d+) ms') { return "no time: $r" }
+    if ([int]$Matches[1] -gt 400) { return "the window stood still for $($Matches[1]) ms" }
+    if (-not ($r -match '^title: .*OTHER')) { return "the tab is still there: $($r -match '^title: ')" }
+}
+
+$tests['paste: several lines are asked about'] = {
+    $ini = New-Ini 'paste.ini' @('c = cmd.exe /k prompt $G') 'c'
+    Write-File 'paste_set2.txt' "echo one>>pasted.txt`r`necho two>>pasted.txt`r`n"
+    Write-File 'paste_set3.txt' "echo three>>pasted.txt`r`n"
+    Remove-Item "$WorkDir\pasted.txt" -ErrorAction SilentlyContinue
+    # Esc; then Enter, after a right-click; one line with its end is not asked about; the C of Cancel.
+    $r = Invoke-Drive 'paste' $ini ('{CLIENT:1089:595}{SLEEP:500}{CLIPSET:2}{CTRLSHIFT:86}{SLEEP:300}{SHOT:1}{ESC}{SLEEP:500}echo zero{KEYDOWN:16}{KEYUP:16}{SLEEP:100}{ESC}' +
+        '{RCLICK:300:300}{SLEEP:300}{ENTER}{SLEEP:700}{CLIPSET:3}{CTRLSHIFT:86}{SLEEP:700}{CLIPSET:2}{CTRLSHIFT:86}{SLEEP:300}{VK:67}{SLEEP:500}') -Clip
+    $script:last = $r
+    $got = if (Test-Path "$WorkDir\pasted.txt") { (Get-Content "$WorkDir\pasted.txt") -join ' ' } else { 'nothing' }
+    if ($got -ne 'one two three') { return "what ran: $got (see $WorkDir\paste_s1.png)" }
+}
+
+$tests['paste: one block for a program that asks for it'] = {
+    $ini = New-Ini 'block.ini' @("b = `"$(Get-Child)`" block `"$WorkDir\block.txt`"") 'b'
+    Remove-Item "$WorkDir\block.txt" -ErrorAction SilentlyContinue
+    Write-File 'block_set2.txt' "one`r`ntwo$esc[201~`r`nthree"
+    $r = Invoke-Drive 'block' $ini '{CLIPSET:2}{CTRLSHIFT:86}{SLEEP:500}q{SLEEP:800}' -Clip -StartTitle 'BLOCK' -StartWaitMs 500
+    $script:last = $r
+    $got = if (Test-Path "$WorkDir\block.txt") { [IO.File]::ReadAllText("$WorkDir\block.txt") } else { 'nothing' }
+    if ($got -ne '<ESC>[200~one<CR>two[201~<CR>three<ESC>[201~q') { return "the program got: $got" }
+}
 
 $tests['tabs: Ctrl+Shift+wheel goes through them'] = {
     # Down is the next tab, up the one before, round the ends; the text keeps its size.
@@ -1075,6 +1117,11 @@ Write-File 'frames.txt' ((0..4 | ForEach-Object { $double[$_] + ' ' + $arcs[$_] 
 Write-File 'frames.cmd' "@echo off`r`nchcp 65001 >nul`r`n<nul set /p `"x=$esc[97m$esc[2J$esc[H$esc[?25l`"`r`ntype `"%~dp0frames.txt`"`r`nset /p x=`r`n"
 Write-File 'unc.cmd' "@echo $esc]9;9;\\localhost\c`$$esc\`r`n"
 Write-File 'uri.cmd' "@echo $esc]7;file://somehost/C:/Windows/Fonts$esc\`r`n"
+
+# With the screen turned off Windows draws nothing and every photograph is black:
+# it is kept on for as long as this runs.
+Add-Type -Name Screen -Namespace FarTermTests -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);'
+[void][FarTermTests.Screen]::SetThreadExecutionState([uint32]2147483651)   # continuous, system and display required
 
 $failed = 0; $passed = 0; $skipped = 0
 foreach ($name in $tests.Keys) {

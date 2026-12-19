@@ -199,7 +199,6 @@ fonts installed; the window takes on each one as the arrow keys go over it, and
 lines; `Esc` goes back to what was there. `Ctrl`+wheel changes the size at any
 time, and it is saved when the wheel comes to rest. (Not in a box: its size is
 its own.) The rest of the file stays as it is.
-- `Ctrl`+wheel changes the size for the running window only; it is not saved.
 
 Tab profiles, and the default one:
 
@@ -238,6 +237,11 @@ in the one the active tab's program is in, if that is known. Far opens the folde
 its panels had last, wherever it is started; a folder on its command
 line changes that (`"...\Far.exe" C:\work`).
 
+A new tab has the environment variables as they are in Windows now: the folder a
+new program added to `PATH` is there without starting farterm again. Open tabs
+keep what they have, and so does a variable that farterm itself was started with
+another value of.
+
 **Save tab as profile** in the menu of the "+" adds the active tab to the file: the
 command line it was started with and the folder it is in, under a name you type.
 Far says which folder it is in. `cmd` does not, unless its prompt does; without
@@ -249,9 +253,9 @@ cmd = cmd.exe /k prompt $e]9;9;$P$e\$P$G
 ```
 
 The example file lists every key with its default: window size in cells,
-history length, frames and the cursor (below), copy on select, the 16 colours, and
-`confirm_close` in `[tabs]`, which makes closing a window with several tabs
-ask first.
+history length, frames and the cursor (below), copy on select, the question
+before a paste, the 16 colours, and `confirm_close` in `[tabs]`, which makes
+closing a window with several tabs ask first.
 
 Frames, such as those of Far's panels and dialogs, can be drawn in several ways;
 double lines stay double and single ones single. `lines` in `[frames]` is
@@ -290,6 +294,13 @@ Every key goes to the program in the tab, except these:
 | `PgUp` / `PgDn` | the same in Far with the panels off, where Far has no use for them (`PgDn` at the end of the output still goes to Far) |
 | `Ctrl`+wheel | text size; it is saved |
 | `Alt+Shift+Enter` | full screen and back: the whole screen, no frame, no bar (a search text or a tab's name is typed in a small box at the top right) |
+
+Pasted text is typed into the program, so a shell runs every line of it. Text of
+more than one line is therefore shown first, with the question whether to paste
+it. There is no question in a full-screen program (one that takes the mouse or
+the alternate screen: Far, an editor), nor in one that asks for pasted text as
+one block (`CSI ?2004h`; bash does), which gets it as that, without control
+characters. `confirm_paste = 0` in `[selection]` turns the question off.
 
 While text is selected, `Enter`, `Ctrl+C` or `Ctrl+Ins` copy it and `Esc` drops
 it.
@@ -631,6 +642,8 @@ make farterm call on a server of the sender's choosing.
 | `src/overlay.cpp` | The picture over the cells: when it shows and where it is cut away. `src/zoom.h`: where it lies when looked at closer. `src/upright.h`: a photo turned the right way up. |
 | `src/conwin.cpp` | The window programs get from `GetConsoleWindow()`, made a part of farterm's window. |
 | `src/conpty.*` | One child process on a pseudoconsole. A reader thread queues output for the UI thread; a writer thread sends input, so the UI thread never waits on a pipe. |
+| `src/environment.*` | The environment variables of new tabs, kept up to date. |
+| `src/paste.h` | Pasted text: its lines, the preview in the question, what a program gets as one block. |
 | `src/terminal.*` | Screen state (libvterm), farterm's own compact history, re-wrap on resize, search, the `OSC` extensions. |
 | `src/renderer.*` | Direct2D drawing: fonts, the cell grid, the scrollbar, the picture. |
 | `src/bar.cpp` | The title bar: where its parts are and how they are drawn. |

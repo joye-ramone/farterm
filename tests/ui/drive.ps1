@@ -26,6 +26,7 @@
 #   {CLICKPLUS}   click the "+" of the title bar, wherever it is: its menu opens      {RCLICKPLUS}  right-click it
 #   {MENUITEM:n}  click entry n (from 0) of the menu {CLICKPLUS} opened: one of the profiles
 #   {BOUNDS:n}    print the window's visible bounds and the grid's area as "bounds<n>: x,y wxh client wxh"
+#   {ANSWERS:n}   print how long the window takes to answer, as "answers<n>: <ms> ms"
 #   {WINDOWS:n}   print the visible windows of the program as "windows<n>: <count> <classes>"
 #
 # The keys are posted, not pressed. {CTRL:vk} and the like therefore reach the
@@ -292,6 +293,7 @@ try {
             elseif ($name -eq 'REPEAT') { for ($q = 0; $q -lt [int]$arg2; $q++) { [W]::KeyEdge($h, [uint32]$arg, $true, $true); Start-Sleep -Milliseconds ([int]$arg3) } }
             elseif ($name -eq 'VK') { [W]::Key($h, [uint32]$arg, $false) }
             elseif ($name -eq 'BOUNDS') { "bounds$($arg): " + [W]::Bounds($h) }
+            elseif ($name -eq 'ANSWERS') { $sw = [Diagnostics.Stopwatch]::StartNew(); [void][W]::SendMessageW($h, 0, [IntPtr]::Zero, [IntPtr]::Zero); "answers$($arg): $($sw.ElapsedMilliseconds) ms" }
             elseif ($name -eq 'WINDOWS') { "windows$($arg): " + [W]::Windows([uint32]$p.Id) }
             elseif ($name -eq 'RCLICKPLUS' -or $name -eq 'CLICKPLUS') {
                 # The bar ends where a point in the middle of the window stops being "caption";

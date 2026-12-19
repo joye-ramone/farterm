@@ -9,9 +9,13 @@
 //   farterm_tests --dds-list <file> [box]
 //                            decode the DDS files listed in <file> (dds_tests.cpp)
 
+#include "environment.h"
+#include "paste.h"
 #include "terminal.h"
 #include "upright.h"
 #include "zoom.h"
+
+#include <windows.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -1206,6 +1210,86 @@ void test_new_options() {
     CHECK_EQ(view_text(x.t, 0), std::string("own"));
 }
 
+// A program asks for pasted text as one block, and takes that back. Looking
+// whether it has sends nothing to the program.
+void test_takes_blocks() {
+    Term x(20, 4);
+    CHECK(!x.t.takes_blocks());
+    x.feed("\x1b[?2004h");
+    CHECK(x.t.takes_blocks());
+    CHECK(x.t.takes_blocks());
+    x.feed("\x1b[?2004l");
+    CHECK(!x.t.takes_blocks());
+    CHECK_EQ(x.sent, std::string());
+}
+
+void test_paste_text() {
+    CHECK_EQ(paste_lines(L"one"), 1);
+    CHECK_EQ(paste_lines(L"one\r\n"), 1); // a line copied with its end is one line
+    CHECK_EQ(paste_lines(L"one\r\ntwo"), 2);
+    CHECK_EQ(paste_lines(L"one\ntwo\n"), 2);
+    CHECK_EQ(paste_lines(L"one\rtwo\r\r"), 3);
+    CHECK_EQ(paste_lines(L"\r\none"), 2);
+    CHECK_EQ(paste_preview(L"one\r\n\ttwo\x1b\x7f\r\n", 6, 60), std::wstring(L"one\n two.."));
+    CHECK_EQ(paste_preview(L"a\nb\nc\nd", 2, 60), std::wstring(L"a\nb\n... and 2 more lines"));
+    CHECK_EQ(paste_preview(L"a\nb\nc\n", 2, 60), std::wstring(L"a\nb\n... and 1 more line"));
+    CHECK_EQ(paste_preview(L"1234567890\nb", 6, 9), std::wstring(L"123456...\nb"));
+    CHECK_EQ(paste_preview(L"12345\xD83D\xDE00" L"890\nb", 6, 9), std::wstring(L"12345...\nb")); // no half of an emoji
+    CHECK_EQ(paste_block(L"a\tb\r\nc\x1b[201~d\x9b" L"e\x03"), std::wstring(L"a\tb\r\nc[201~de"));
+}
+
+std::wstring own_variable(const wchar_t* name) {
+    std::wstring text(32768, L'\0');
+    const DWORD  n = GetEnvironmentVariableW(name, text.data(), 32768);
+    if (n == 0) return L"(none)";
+    text.resize(n);
+    return text;
+}
+
+// What changed in Windows' environment is taken over; what farterm was started with is kept.
+void test_environment() {
+    const std::wstring path = own_variable(L"PATH");
+    SetEnvironmentVariableW(L"FT_SAME", L"1");
+    SetEnvironmentVariableW(L"FT_CHANGED", L"old");
+    SetEnvironmentVariableW(L"FT_OWN", L"mine");
+    SetEnvironmentVariableW(L"FT_GONE", L"old");
+    SetEnvironmentVariableW(L"FT_GONE_OWN", L"mine");
+    SetEnvironmentVariableW(L"FT_STARTED_WITH", L"mine");
+    const Environment before = {{L"FT_SAME", L"1"},       {L"FT_CHANGED", L"old"},  {L"FT_OWN", L"old"},
+                                {L"FT_GONE", L"old"},     {L"FT_GONE_OWN", L"old"}, {L"FT_REMOVED", L"old"},
+                                {L"Path", L"C:\\a;C:\\b;C:\\c"}};
+    const Environment now = {{L"FT_SAME", L"1"},       {L"ft_changed", L"new"},      {L"FT_OWN", L"new"},
+                             {L"FT_REMOVED", L"new"},  {L"FT_STARTED_WITH", L"new"}, {L"FT_NEW", L"new"},
+                             {L"Path", L"C:\\a;C:\\c;C:\\tool"}};
+    SetEnvironmentVariableW(L"PATH", L"D:\\dev;C:\\A;C:\\b;C:\\c"); // a developer prompt's, with a folder of its own
+    follow_environment(before, now);
+    CHECK_EQ(own_variable(L"FT_SAME"), std::wstring(L"1"));
+    CHECK_EQ(own_variable(L"FT_CHANGED"), std::wstring(L"new"));
+    CHECK_EQ(own_variable(L"FT_OWN"), std::wstring(L"mine"));
+    CHECK_EQ(own_variable(L"FT_GONE"), std::wstring(L"(none)"));
+    CHECK_EQ(own_variable(L"FT_GONE_OWN"), std::wstring(L"mine"));
+    CHECK_EQ(own_variable(L"FT_REMOVED"), std::wstring(L"(none)")); // farterm was started without it
+    CHECK_EQ(own_variable(L"FT_STARTED_WITH"), std::wstring(L"mine"));
+    CHECK_EQ(own_variable(L"FT_NEW"), std::wstring(L"new"));
+    CHECK_EQ(own_variable(L"PATH"), std::wstring(L"D:\\dev;C:\\A;C:\\c;C:\\tool"));
+
+    SetEnvironmentVariableW(L"PATH", L"C:\\a;C:\\b;C:\\c"); // the plain one becomes the new one as it is
+    follow_environment(before, now);
+    CHECK_EQ(own_variable(L"PATH"), std::wstring(L"C:\\a;C:\\c;C:\\tool"));
+    follow_environment(before, {}); // Windows did not say: nothing is taken for gone
+    follow_environment({}, before);
+    CHECK_EQ(own_variable(L"PATH"), std::wstring(L"C:\\a;C:\\c;C:\\tool"));
+    for (const wchar_t* name : {L"FT_SAME", L"FT_CHANGED", L"FT_OWN", L"FT_GONE_OWN", L"FT_STARTED_WITH", L"FT_NEW"})
+        SetEnvironmentVariableW(name, nullptr);
+    SetEnvironmentVariableW(L"PATH", path.c_str());
+
+    const Environment real = system_environment(); // Windows' own: it has a PATH, and is the same a moment later
+    bool              has_path = false;
+    for (const auto& [name, value] : real) has_path = has_path || (_wcsicmp(name.c_str(), L"PATH") == 0 && !value.empty());
+    CHECK(has_path);
+    CHECK(real == system_environment());
+}
+
 const TestCase kTests[] = {
     {"new options", test_new_options},
     {"text and colours", test_text_and_colours},
@@ -1233,6 +1317,9 @@ const TestCase kTests[] = {
     {"kept colours", test_kept_colors},
     {"pinned clock", test_pinned_clock},
     {"show my tab", test_show_my_tab},
+    {"paste: one block", test_takes_blocks},
+    {"paste: the text", test_paste_text},
+    {"environment", test_environment},
     {"mouse reports", test_mouse_reports},
     {"focus reports", test_focus_reports},
     {"damage", test_damage},

@@ -381,6 +381,7 @@ static void choose(App& app, int index) {
     case PopupAction::SaveProfile:
         if (index == 0) save_tab_profile(app, value);
         break;
+    case PopupAction::Paste: paste_answered(app, index == 0); break;
     case PopupAction::OpenProfile: choose_profile_menu(app, index); break;
     case PopupAction::CloseWindow:
         if (index == 0) DestroyWindow(app.hwnd);

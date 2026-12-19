@@ -338,6 +338,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     layout(app);
     update_title(app);
     update_icon(app);
+    if (!app.box) app.environment = system_environment(); // what it changes to is looked at with every new tab
 
     // The tabs' messages posted so far are still in the queue: nothing has run a
     // message loop yet, so none was handed to the window before it was ready.
@@ -347,5 +348,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    for (const HANDLE thread : app.ending) WaitForSingleObject(thread, INFINITE); // the tabs' programs have their time to end
     return started ? static_cast<int>(msg.wParam) : 1;
 }

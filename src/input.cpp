@@ -2,6 +2,7 @@
 // own shortcuts, selection and the clipboard, mouse reports, the wheel, dropped files.
 
 #include "app.h"
+#include "paste.h"
 
 // ---------------------------------------------------------------------------
 // Selection and clipboard
@@ -138,21 +139,13 @@ void send_char(App& app, wchar_t ch) {
 
 // Clipboard text arrives as typed characters, line ends as the Enter key. The
 // shortcut's own Ctrl/Shift must not ride along, or the application would read
-// every character as a Ctrl+Shift combination.
-void paste(App& app) {
-    if (!OpenClipboard(app.hwnd)) return;
-    std::wstring text;
-    if (const HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
-        if (const auto* p = static_cast<const wchar_t*>(GlobalLock(h))) {
-            text.assign(p, wcsnlen(p, kMaxPasteChars));
-            GlobalUnlock(h);
-        }
-    }
-    CloseClipboard();
-    if (text.empty()) return;
-
-    const DWORD state = control_key_state() & (NUMLOCK_ON | SCROLLLOCK_ON | CAPSLOCK_ON);
-    std::string out;
+// every character as a Ctrl+Shift combination. A program that asked for it gets
+// the text between two marks, and knows that the line ends in it are not Enter.
+static void send_paste(Session& s, const std::wstring& clipboard) {
+    const bool         block = s.term.takes_blocks();
+    const std::wstring text = block ? L"\x1b[200~" + paste_block(clipboard) + L"\x1b[201~" : clipboard;
+    const DWORD        state = control_key_state() & (NUMLOCK_ON | SCROLLLOCK_ON | CAPSLOCK_ON);
+    std::string        out;
     out.reserve(text.size() * 24);
     for (size_t i = 0; i < text.size(); ++i) {
         const wchar_t ch = text[i];
@@ -165,9 +158,40 @@ void paste(App& app) {
             append_key(out, 0, 0, ch, false, state, 1);
         }
     }
-    Session& s = cur(app);
     s.term.scroll_to_bottom();
     s.pty.write(out.data(), out.size());
+}
+
+// A shell runs every pasted line as it comes, so several are asked about first.
+// Not where a full-screen program has the tab (it took the mouse or the other
+// screen: Far, an editor), nor where the program takes the text as one block.
+void paste(App& app) {
+    if (!OpenClipboard(app.hwnd)) return;
+    std::wstring text;
+    if (const HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* p = static_cast<const wchar_t*>(GlobalLock(h))) {
+            text.assign(p, wcsnlen(p, kMaxPasteChars));
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    if (text.empty()) return;
+
+    Session&  s = cur(app);
+    const int lines = paste_lines(text);
+    if (!app.cfg.confirm_paste || lines < 2 || s.term.mouse_reporting() || s.term.alt_screen() || s.term.takes_blocks())
+        return send_paste(s, text);
+    app.paste_text = std::move(text);
+    app.paste_to = s.id;
+    show_message(app, L"Paste " + std::to_wstring(lines) + L" lines?",
+                 paste_preview(app.paste_text, 6, 60) + L"\n\nEach line is run as it is pasted.", {L"Paste", L"Cancel"}, false,
+                 PopupAction::Paste);
+}
+
+void paste_answered(App& app, bool yes) {
+    const std::wstring text = std::move(app.paste_text);
+    app.paste_text.clear();
+    if (Session* s = find_session(app, app.paste_to); s && yes) send_paste(*s, text); // it may have ended meanwhile
 }
 
 static bool is_modifier_key(UINT vk) {

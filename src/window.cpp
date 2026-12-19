@@ -890,6 +890,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 copy_selection(*app, false);
             else
                 paste(*app);
+            if (app->popup.kind != PopupKind::None) app->swallow_rbutton_up = false; // the question gets it
             return 0;
         }
         forward_button(*app, 3, true, lp);
@@ -918,7 +919,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         app->ready = false;
         RemovePropW(hwnd, L"farterm.far");
         for (const auto& tab : app->tabs) release_console_window(*tab);
-        app->tabs.clear(); // ends every child
+        for (auto& tab : app->tabs) end_session(*app, std::move(tab)); // ends every child
+        app->tabs.clear();
         // A box closed before its program has ended has not done its job: the code
         // a console program gets when its console is closed.
         PostQuitMessage(app->has_exit ? static_cast<int>(app->exit_code)

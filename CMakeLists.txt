@@ -92,6 +92,7 @@ add_executable(farterm WIN32
     src/config.cpp
     src/conpty.cpp
     src/conwin.cpp
+    src/environment.cpp
     src/image.cpp
     src/dds.cpp
     src/terminal.cpp
@@ -109,7 +110,7 @@ target_compile_definitions(farterm PRIVATE
 )
 target_compile_options(farterm PRIVATE /W4 /utf-8 /EHs-c- /GR-)
 target_link_options(farterm PRIVATE /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF)
-target_link_libraries(farterm PRIVATE vterm ddscodecs d2d1 dwrite windowscodecs ole32 uuid user32 gdi32 shell32 dwmapi)
+target_link_libraries(farterm PRIVATE vterm ddscodecs d2d1 dwrite windowscodecs ole32 uuid user32 gdi32 shell32 dwmapi userenv advapi32)
 
 set_target_properties(farterm PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/out"
@@ -134,13 +135,14 @@ if(FARTERM_BUILD_TESTS)
         tests/unit/dds_tests.cpp
         src/terminal.cpp
         src/dds.cpp
+        src/environment.cpp
     )
     target_include_directories(farterm_tests PRIVATE src)
     target_compile_definitions(farterm_tests PRIVATE
         UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _HAS_EXCEPTIONS=0
     )
     target_compile_options(farterm_tests PRIVATE /W4 /utf-8 /EHs-c- /GR-)
-    target_link_libraries(farterm_tests PRIVATE vterm ddscodecs windowscodecs ole32 uuid)
+    target_link_libraries(farterm_tests PRIVATE vterm ddscodecs windowscodecs ole32 uuid userenv advapi32)
     add_test(NAME terminal COMMAND farterm_tests)
 endif()
 

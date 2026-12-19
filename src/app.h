@@ -6,6 +6,7 @@
 
 #include "config.h"
 #include "conpty.h"
+#include "environment.h"
 #include "image.h"
 #include "renderer.h"
 #include "resource.h"
@@ -235,6 +236,7 @@ enum class PopupAction {
     OpenProfile, // the menu of "+": a profile is opened as a tab, the entries after those are kMenuExtras
     Keys,        // the list of keys
     Font,        // the list of fonts: the window shows the one the keyboard is on
+    Paste,       // the first button pastes App::paste_text
     SaveProfile, // the first button saves the active tab as a profile, with the name typed
     CloseWindow, // the first button closes the window
 };
@@ -251,6 +253,8 @@ struct App {
     std::vector<std::unique_ptr<Session>> tabs;
     int          active = 0;
     uint64_t     next_session_id = 1;
+    std::vector<HANDLE> ending; // threads that end tabs already gone from the window (end_session)
+    Environment  environment;   // what Windows gave new programs when it was last looked at
     std::wstring started_with; // the command line farterm was started with, if any
     int          default_profile = 0; // in cfg.profiles: what a right-click on "+" opens
     bool         own_profiles = false; // the ini file has profiles; if not, cfg.profiles is the default command
@@ -294,6 +298,9 @@ struct App {
     std::wstring font_family_before; // what the window goes back to when no font is picked from the list
     float        font_pt_before = 0.0f;
     bool         font_unsaved = false; // the wheel has changed the size: kFontSaveTimer writes it down
+
+    std::wstring paste_text;   // what the question before pasting is about...
+    uint64_t     paste_to = 0; // ...and the session it is for
 
     Entry        entry = Entry::None;
     std::wstring entry_text;
@@ -378,6 +385,7 @@ void set_clipboard(HWND hwnd, const std::wstring& text);
 void copy_selection(App& app, bool keep);
 void send_char(App& app, wchar_t ch);
 void paste(App& app);
+void paste_answered(App& app, bool yes);
 void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp);
 void forward_button(App& app, int button, bool pressed, LPARAM lp);
 bool mouse_selects(App& app, WPARAM wp);
@@ -441,4 +449,5 @@ void open_profile(App& app, int index);
 void choose_profile_menu(App& app, int index);
 void show_profile_menu(App& app, bool centred);
 void switch_tab(App& app, int index);
+void end_session(App& app, std::unique_ptr<Session> s);
 void close_tab(App& app, int index);
