@@ -30,10 +30,11 @@ $esc = [char]27
 
 function Write-File([string]$Name, [string]$Text) { [IO.File]::WriteAllText("$WorkDir\$Name", $Text, $utf8) }
 
+# Test windows never have the keyboard. They are not darkened for it (dim = 0), so that colours can be checked.
 # A configuration file: the profiles (name = command line) and the tabs opened at start.
 function New-Ini([string]$Name, [string[]]$Profiles, [string]$Open, [string]$Tabs = '') {
     $first = ($Profiles[0] -split '=')[0].Trim()
-    Write-File $Name ("[cursor]`r`nblink = no`r`n[profiles]`r`n" + ($Profiles -join "`r`n") + "`r`n[tabs]`r`nopen = $Open`r`nnew = $first`r`n$Tabs`r`n")
+    Write-File $Name ("[window]`r`ndim = 0`r`n[cursor]`r`nblink = no`r`n[profiles]`r`n" + ($Profiles -join "`r`n") + "`r`n[tabs]`r`nopen = $Open`r`nnew = $first`r`n$Tabs`r`n")
     "$WorkDir\$Name"
 }
 
@@ -209,7 +210,7 @@ $tests['frame looks'] = {
     $bad = @()
     foreach ($lines in $cases.Keys) { foreach ($corners in 'square', 'round') {
         $look = "${lines}_$corners"
-        Write-File 'frames.ini' "[cursor]`r`nblink = no`r`n[frames]`r`nlines = $lines`r`ncorners = $corners`r`n"
+        Write-File 'frames.ini' "[window]`r`ndim = 0`r`n[cursor]`r`nblink = no`r`n[frames]`r`nlines = $lines`r`ncorners = $corners`r`n"
         $script:last += Invoke-Drive "frames_$look" "$WorkDir\frames.ini" '{SHOT:1}{ENTER}' -ChildArgs "cmd.exe /d /c `"$WorkDir\frames.cmd`""
         $bmp = New-Object Drawing.Bitmap "$WorkDir\frames_${look}_s1.png"
         $lit = New-Object 'bool[,]' 108, 95   # twelve cells by five, of 9 x 19 pixels
@@ -249,7 +250,7 @@ $tests['cursor looks'] = {
     $bad = @()
     foreach ($look in $cases.Keys) {
         $ini = "$WorkDir\cursor.ini"
-        Write-File 'cursor.ini' "[cursor]`r`nblink = no`r`nlook = $look`r`ncolor = #FF8000`r`n"   # 'none' is no look: the block stays
+        Write-File 'cursor.ini' "[window]`r`ndim = 0`r`n[cursor]`r`nblink = no`r`nlook = $look`r`ncolor = #FF8000`r`n"   # 'none' is no look: the block stays
         $script:last += Invoke-Drive "cursor_$look" $ini "{FOCUS:1}{SHOT:1}{ENTER}{SLEEP:500}{SHOT:2}{ENTER}{SLEEP:500}{SHOT:3}{FOCUS:0}{SHOT:4}{ENTER}" -ChildArgs "cmd.exe /d /c `"$WorkDir\cursor.cmd`""
         $n = foreach ($i in 1..4) {
             $bmp = New-Object Drawing.Bitmap "$WorkDir\cursor_${look}_s$i.png"; $full = 0; $tint = 0; $dark = 0
@@ -370,6 +371,19 @@ $tests['closing the last tab ends the program'] = {
 $menuProfiles = @('c = cmd.exe /k prompt $G', 'two = cmd.exe /k echo two>>ran.txt& title TAB-TWO', 'bad = no-such-program-farterm-test.exe')
 function Clear-Ran { Remove-Item "$WorkDir\ran.txt" -ErrorAction SilentlyContinue }
 function Get-Ran { if (Test-Path "$WorkDir\ran.txt") { @(Get-Content "$WorkDir\ran.txt").Count } else { 0 } }
+
+$tests['darker without the keyboard'] = {
+    # 1 with the keyboard, 2 without; 3 text that came meanwhile, drawn row by row; 4 the same drawn at once;
+    # 5 a message over it: not darker still. The background is 4080C0, and 45% darker 234669.
+    $ini = New-Ini 'dim.ini' @('c = cmd.exe /k prompt $G') 'c' "[colors]`r`nbackground = 4080C0`r`n[window]`r`ndim = 45`r`n"
+    $r = Invoke-Drive 'dim' $ini '{CLIENT:1089:595}{SLEEP:500}{FOCUS:1}{SHOT:1}{FOCUS:0}{SHOT:2}type nl.txt{ENTER}{SLEEP:800}echo x{ENTER}{SLEEP:500}{SHOT:3}{CLIENT:1089:700}{SLEEP:500}{CLIENT:1089:595}{SLEEP:700}{SHOT:4}{CTRLSHIFT:112}{SLEEP:300}{SHOT:5}{ESC}'
+    $script:last = $r
+    Add-Type -AssemblyName System.Drawing
+    $seen = foreach ($i in 1, 2, 3, 5) { $b = New-Object Drawing.Bitmap "$WorkDir\dim_s$i.png"; $c = $b.GetPixel(1060, 560); $b.Dispose(); "$($c.R) $($c.G) $($c.B)" }
+    $bad = foreach ($i in 0..3) { $want = if ($i) { 35, 70, 105 } else { 64, 128, 192 }; $got = -split $seen[$i]; if (0..2 | Where-Object { [Math]::Abs([int]$got[$_] - $want[$_]) -gt 2 }) { $i } }
+    if ($null -ne $bad) { return 'the background is ' + ($seen -join ', ') }
+    Test-Images "$WorkDir\dim_s3.png" "$WorkDir\dim_s4.png"
+}
 
 $tests['menu: arrow keys and Enter open a profile'] = {
     $ini = New-Ini 'menu.ini' $menuProfiles 'c'

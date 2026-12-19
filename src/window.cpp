@@ -338,6 +338,7 @@ static void on_paint(App& app) {
     FrameInfo   frame;
     OverlayView view;
     frame.focused = app.focused;
+    frame.dim = app.cfg.dim;
     frame.cursor_on = !app.focused || app.blink_on;
     frame.cursor_look = app.cfg.cursor_look;
     frame.cursor_colored = app.cfg.cursor_colored;
@@ -528,6 +529,7 @@ static void set_focused(App& app, bool focused) {
     restart_blink(app);  // without focus the cursor is a steady outline
     invalidate_bar(app); // ...the bar is gray
     update_border(app);  // ...and so is the line around the window
+    if (app.cfg.dim > 0) invalidate_all(app); // ...and everything under the bar is darker
     redraw_if_dirty(app);
 }
 

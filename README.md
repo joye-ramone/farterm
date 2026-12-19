@@ -220,6 +220,10 @@ double lines stay double and single ones single. `lines` in `[frames]` is
 `square` or `round`. Only the drawing differs: what programs send, and what is
 copied, stays the same.
 
+While another window has the keyboard, farterm is darker, as it is behind a
+message. `dim` in `[window]` says how much, in percent; `dim = 0` leaves it as
+it is.
+
 The cursor has six looks, `look` in `[cursor]`: `block` (the default), `soft` (a
 tint that leaves the text as it is), `half`, `outline`, `underline` and `bar`.
 `color` gives it a colour of its own; without one it takes the colour of the

@@ -195,15 +195,27 @@ int Renderer::scroll_offset_at(int thumb_top, int history, int rows) const {
     return history - static_cast<int>((pos * history + span / 2) / span);
 }
 
-void Renderer::draw_scrollbar(const Terminal& term, const FrameInfo& frame) {
+// Part `percent` of the way from one colour to another.
+static uint32_t mix(uint32_t from, uint32_t to, uint32_t percent) {
+    uint32_t out = 0;
+    for (int shift = 0; shift <= 16; shift += 8) {
+        const uint32_t a = from >> shift & 0xFF;
+        const uint32_t b = to >> shift & 0xFF;
+        out |= (a * (100 - percent) + b * percent) / 100 << shift;
+    }
+    return out;
+}
+
+void Renderer::draw_scrollbar(const Terminal& term, const FrameInfo& frame, int dim) {
     const float w = static_cast<float>(scrollbar_width());
     const float x = static_cast<float>(width_) - w;
     fill(x, static_cast<float>(top_inset_), w, static_cast<float>(height_) - static_cast<float>(top_inset_),
-         term.default_bg());
+         mix(term.default_bg(), 0x000000, static_cast<uint32_t>(dim)));
     int top, height;
     scroll_thumb(frame.history, term.rows(), frame.scroll_offset, top, height);
     if (height > 0)
-        fill(x + 1.0f, static_cast<float>(top), w - 2.0f, static_cast<float>(height), frame.scroll_hot ? 0xA0A0A0 : 0x505050);
+        fill(x + 1.0f, static_cast<float>(top), w - 2.0f, static_cast<float>(height),
+             mix(frame.scroll_hot ? 0xA0A0A0 : 0x505050, 0x000000, static_cast<uint32_t>(dim)));
 }
 
 RECT Renderer::rows_rect(int first, int end, int cols, int rows) const {
@@ -497,17 +509,6 @@ void Renderer::draw_info(const Terminal& term, const OverlayView& ov, POINT orig
     }
 }
 
-// Part `percent` of the way from one colour to another.
-static uint32_t mix(uint32_t from, uint32_t to, uint32_t percent) {
-    uint32_t out = 0;
-    for (int shift = 0; shift <= 16; shift += 8) {
-        const uint32_t a = from >> shift & 0xFF;
-        const uint32_t b = to >> shift & 0xFF;
-        out |= (a * (100 - percent) + b * percent) / 100 << shift;
-    }
-    return out;
-}
-
 // Black or white, whichever can be read on that colour.
 static uint32_t readable_on(uint32_t rgb) {
     const uint32_t light = (rgb >> 16 & 0xFF) * 299 + (rgb >> 8 & 0xFF) * 587 + (rgb & 0xFF) * 114;
@@ -518,6 +519,8 @@ void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
     if (!ensure_target()) return;
     const bool               focused = frame.focused;
     const OverlayView* const overlay = frame.overlay;
+    // A message darkens what is under it by itself: not twice.
+    const int                dim = focused || (frame.popup && frame.popup->kind == PopupKind::Message) ? 0 : frame.dim;
     // New or resized target: there is no previous frame to keep.
     const uint8_t* const     only_rows = retained_ ? frame.only_rows : nullptr;
 
@@ -643,7 +646,7 @@ void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
 
     // The strip is outside the grid and cheap, so it is simply drawn every time:
     // a row that was redrawn cleared its piece of it.
-    draw_scrollbar(term, frame);
+    draw_scrollbar(term, frame, dim);
 
     if (overlay && overlay->bgra && overlay->mask && overlay->width > 0 && overlay->height > 0)
         {
@@ -652,6 +655,19 @@ void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
         }
     else
         overlay_bitmap_.Reset(); // nothing to show: give the pixels back
+
+    // Without the keyboard everything under the bar is darker. Only what this
+    // frame has drawn: the other rows were darkened when they were.
+    if (dim > 0) {
+        const float right = static_cast<float>(static_cast<int>(width_) - scrollbar_width());
+        brush_->SetColor(D2D1::ColorF(0x000000, static_cast<float>(dim) / 100.0f));
+        if (!only_rows)
+            target_->FillRectangle(D2D1::RectF(0.0f, static_cast<float>(top_inset_), right, static_cast<float>(height_)), brush_.Get());
+        for (int r = 0; only_rows && r < rows; ++r) {
+            const float y = oy + static_cast<float>(r) * ch;
+            if (only_rows[r]) target_->FillRectangle(D2D1::RectF(0.0f, y, right, y + ch), brush_.Get());
+        }
+    }
 
     // The bar over the top of the grid: after the rows it covers, in full frames only.
     if (has_bar && bar_over_ && !only_rows) draw_bar(frame.bar, focused);

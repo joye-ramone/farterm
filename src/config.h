@@ -30,6 +30,7 @@ struct Config {
     float           font_pt = 12.0f;
     int             cols = 120;            // initial window size, in cells
     int             rows = 30;
+    int             dim = 45;              // how much darker the window is without the keyboard, in percent
     TerminalOptions term;                  // colours and history size
     FrameLines      frame_lines = FrameLines::Normal;
     bool            frame_round = false;   // round corners

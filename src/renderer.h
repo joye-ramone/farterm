@@ -103,6 +103,7 @@ struct PopupLayout {
 // Everything about one frame that is not the terminal's own state.
 struct FrameInfo {
     bool               focused = false;
+    int                dim = 0;             // without the keyboard: how much darker, in percent
     bool               cursor_on = true;    // false in the dark half of a blink
     CursorLook         cursor_look = CursorLook::Block; // these three: see Config
     bool               cursor_colored = false;
@@ -228,7 +229,7 @@ private:
     void   draw_overlay(const Terminal& term, const OverlayView& overlay, POINT origin, const uint8_t* only_rows);
     void   draw_bar(const BarState& bar, bool focused);
     void   draw_entry(const std::wstring& text, float x, float y, float w, float h, uint32_t rgb);
-    void   draw_scrollbar(const Terminal& term, const FrameInfo& frame);
+    void   draw_scrollbar(const Terminal& term, const FrameInfo& frame, int dim);
     void   close_box(const BarLayout& l, int slot, int& x, int& y, int& size) const;
     void   draw_popup(const PopupState& popup);
     // Text in the bar's font. A width of 0 means one line of any length.
