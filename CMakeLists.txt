@@ -10,7 +10,7 @@ project(farterm LANGUAGES C CXX RC)
 # commit is that version and nothing has to be edited for a release. Without
 # git (a source zip) it is the fallback below. -DFARTERM_VERSION=1.2.3 overrides.
 # It is worked out when CMake configures, not on every build.
-set(FARTERM_VERSION_FALLBACK "0.1.0")
+set(FARTERM_VERSION_FALLBACK "0.0.0") # unknown
 if(NOT FARTERM_VERSION)
     find_package(Git QUIET)
     if(GIT_FOUND)

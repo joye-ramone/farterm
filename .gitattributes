@@ -1,3 +1,4 @@
-# Sources are kept with LF line ends on every machine.
+# Sources are kept with LF line ends on every machine; cmd.exe wants CRLF.
 * text=auto eol=lf
+*.bat text eol=crlf
 *.ico binary

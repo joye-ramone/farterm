@@ -67,8 +67,9 @@ Requirements: Visual Studio with the "C++ Clang tools for Windows" component
 build.bat
 ```
 
-`build.bat` expects Visual Studio 2026 Professional in its default folder; edit
-the two paths at its top for another edition. The result is `out\farterm.exe`.
+`build.bat` takes the newest Visual Studio installed, any edition, and stops with
+a message if it or its Clang tools are missing. `build.bat <folder>` builds in
+another folder than `build`. The result is `out\farterm.exe`.
 
 The compiler flags are `/W4 /utf-8`, exceptions and RTTI off, static runtime
 (`/MT`). The build is expected to stay free of warnings.
@@ -79,7 +80,7 @@ result is `out\farterm\farterm.dll`.
 
 The version in `farterm.exe`'s Properties comes from git: the newest `v` tag,
 plus the number of commits since it (`0.1.0-3-g1a2b3c4`). Nothing is edited for
-a release.
+a release. A build without git, from a source zip, is version 0.0.0: unknown.
 
 ### Tests
 
@@ -101,7 +102,9 @@ powershell -ExecutionPolicy Bypass -File tests\ui\run.ps1
 Every push to `main` is built by the workflow in `.github/workflows/build.yml`;
 the result can be downloaded from the run as the `farterm-windows-x64`
 artifact. Pushing a tag that starts with `v` publishes a release with the same
-files as `farterm-windows-x64.zip`:
+files as `farterm-windows-x64.zip`, and `farterm.exe` and `fbox.exe` beside it.
+If the version in the two programs is not the tag's, the run fails and nothing is
+published:
 
 ```bat
 git tag v0.1.0
