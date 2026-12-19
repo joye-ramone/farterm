@@ -63,7 +63,7 @@ jobs:
         run: |
           $dir = 'farterm-windows-x64'
           New-Item -ItemType Directory -Force $dir | Out-Null
-          Copy-Item out/farterm.exe, farterm.example.ini, README.md, LICENSE $dir
+          Copy-Item out/farterm.exe, out/fbox.exe, farterm.example.ini, README.md, LICENSE $dir
           Copy-Item out/farterm $dir -Recurse
           Copy-Item far/patch "$dir/far-patch" -Recurse
           # The licences of the code farterm.exe is built with.
@@ -106,7 +106,7 @@ jobs:
         if: steps.sign.outcome == 'success'
         shell: pwsh
         run: |
-          foreach ($file in 'signed/farterm.exe', 'signed/farterm/farterm.dll') {
+          foreach ($file in 'signed/farterm.exe', 'signed/fbox.exe', 'signed/farterm/farterm.dll') {
             $signature = Get-AuthenticodeSignature $file
             "$file : $($signature.Status), $($signature.SignerCertificate.Subject)"
             if ($signature.Status -ne 'Valid') { throw "not signed: $file" }

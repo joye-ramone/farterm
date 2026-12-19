@@ -124,7 +124,7 @@ One application covers one project; Fire needs its own.
 
 ## What is already in place
 
-- **Version data.** `farterm.exe` and the Far plugin `farterm.dll` both carry product
+- **Version data.** `farterm.exe`, `fbox.exe` and the Far plugin `farterm.dll` all carry product
   name `farterm` and the same product version, taken from the git tag
   (`src/farterm.rc`, `far/plugin/farterm_plugin.rc`). SignPath requires this and
   checks it.
@@ -152,6 +152,9 @@ One application covers one project; Fire needs its own.
      </parameters>
      <zip-file>
        <pe-file path="farterm.exe" product-name="farterm" product-version="${version}">
+         <authenticode-sign/>
+       </pe-file>
+       <pe-file path="fbox.exe" product-name="farterm" product-version="${version}">
          <authenticode-sign/>
        </pe-file>
        <pe-file path="farterm/farterm.dll" product-name="farterm" product-version="${version}">

@@ -29,12 +29,17 @@ public:
     void resize(int cols, int rows);
     void take_output(std::string& out);
     bool exited() const; // the child process has ended
+    DWORD exit_code() const; // ...with this code
+    // For after that: shuts the console down, which makes it send what it still
+    // had to say, and posts `end_msg` once the last of it is in the queue.
+    void end_output(UINT end_msg);
     DWORD pid() const { return pid_; } // the program it started
     void close();
 
 private:
     static DWORD WINAPI reader_thunk(void* self);
     static DWORD WINAPI writer_thunk(void* self);
+    static DWORD WINAPI closer_thunk(void* hpc);
     static void CALLBACK exit_thunk(void* self, BOOLEAN timed_out);
     void reader_loop();
     void writer_loop();
@@ -46,6 +51,7 @@ private:
     DWORD  pid_ = 0;
     HANDLE thread_ = nullptr;      // reader
     HANDLE writer_ = nullptr;
+    HANDLE closer_ = nullptr;      // end_output: closes hpc_, which may wait for the reader
     HANDLE write_event_ = nullptr; // set when outgoing_ has something, and to end the writer
     HANDLE exit_wait_ = nullptr;
 
@@ -59,4 +65,5 @@ private:
     std::string outgoing_;       // guarded by lock_: input not yet written
     bool        posted_ = false; // guarded by lock_: a data_msg is already queued
     bool        closing_ = false; // guarded by lock_
+    UINT        end_msg_ = 0;     // guarded by lock_: to post when the output ends by itself
 };

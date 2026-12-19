@@ -115,6 +115,15 @@ set_target_properties(farterm PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/out"
 )
 
+# --- fbox.exe: starts farterm.exe --box and waits for it, for use in a shell.
+add_executable(fbox src/fbox.cpp src/farterm.rc)
+target_include_directories(fbox PRIVATE ${CMAKE_BINARY_DIR}/generated ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(fbox PRIVATE FBOX UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _HAS_EXCEPTIONS=0)
+target_compile_options(fbox PRIVATE /W4 /utf-8 /EHs-c- /GR-)
+target_link_options(fbox PRIVATE /SUBSYSTEM:CONSOLE /OPT:REF /OPT:ICF)
+target_link_libraries(fbox PRIVATE user32)
+set_target_properties(fbox PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/out")
+
 # --- farterm_tests: the terminal state without a window or a child process.
 # Run with `ctest --test-dir <build-dir>`, or the exe by itself.
 option(FARTERM_BUILD_TESTS "Build the headless tests" ON)

@@ -63,3 +63,5 @@ std::wstring expand_variables(const std::wstring& text);
 // Writes a profile into that file, which has to be there: a line at the end of
 // [profiles], and one in [folders] if it has a folder. The rest stays as it is.
 bool save_profile(const TabProfile& profile);
+// The same for the font: its lines in [font] get these values. Without a family only the size.
+bool save_font(const std::wstring& family, float pt);

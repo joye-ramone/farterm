@@ -41,6 +41,7 @@ static bool create_settings(const std::wstring& path) {
 
 // Opens the file in whatever program opens such files, or in Notepad.
 void open_settings(App& app) {
+    keep_font_size(app); // the editor is to show what is in use
     const std::wstring path = config_path();
     const auto         opened = [&](const wchar_t* program, const std::wstring& what) {
         return reinterpret_cast<INT_PTR>(ShellExecuteW(app.hwnd, nullptr, program ? program : what.c_str(),
@@ -101,10 +102,34 @@ void save_tab_profile(App& app, const std::wstring& name) {
         show_message(app, L"Could not write the settings", path, {L"OK"}, true, PopupAction::None);
 }
 
+// A font was picked from the list: it goes into the file.
+void keep_font(App& app) {
+    const std::wstring path = config_path();
+    app.font_unsaved = false;
+    app.cfg.font_family = app.renderer.font_family();
+    app.cfg.font_pt = app.renderer.font_pt();
+    const bool there = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES || create_settings(path);
+    if (!there || !save_font(app.cfg.font_family, app.cfg.font_pt))
+        show_message(app, L"Could not write the settings", path, {L"OK"}, true, PopupAction::None);
+}
+
+// The size was changed with the wheel. Where it cannot be written down it holds
+// for this window, and nothing is said: nobody asked for a file.
+void keep_font_size(App& app) {
+    KillTimer(app.hwnd, kFontSaveTimer);
+    if (!app.font_unsaved) return;
+    app.font_unsaved = false;
+    const std::wstring path = config_path();
+    app.cfg.font_pt = app.renderer.font_pt();
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES || create_settings(path))
+        save_font(std::wstring(), app.cfg.font_pt);
+}
+
 // Reads the file again and puts everything in it to use at once, for the tabs
 // that are open too. What only matters at start (the window's size in cells, the
 // tabs to open) is left alone, and so is a program's environment once it runs.
 void reload_settings(App& app) {
+    keep_font_size(app);
     Config fresh;
     if (!load_config(fresh)) { // gone, or being written: what was read before stays
         show_message(app, L"Could not read the settings", config_path(), {L"OK"}, true, PopupAction::None);
@@ -124,8 +149,7 @@ void reload_settings(App& app) {
             SetTimer(app.hwnd, kSettleTimer, kSettleTickMs, nullptr);
         }
     }
-    // A font that is the same as before is not set again: the size may have
-    // been changed with the wheel since.
+    // A font that is the same as before is not set again.
     if (app.cfg.font_family != old.font_family || app.cfg.font_pt != old.font_pt)
         change_font(app, app.cfg.font_family, app.cfg.font_pt);
     layout(app); // also redraws everything

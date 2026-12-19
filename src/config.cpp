@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cwchar>
 #include <string>
 #include <utility>
@@ -283,7 +284,11 @@ std::wstring expand_variables(const std::wstring& text) {
 // Adds a line at the end of a section: after its last line that is not blank.
 // A section that is not there yet is made, after the section `after` or at the
 // end. In the file's own bytes: nothing else in it changes.
-static void add_line(std::string& file, const std::string& section, const std::string& after, const std::string& line) {
+// With a `key` the line is that key's: one that is there already is replaced.
+static void put_line(std::string& file, const std::string& section, const std::string& after, const std::string& line,
+                     const std::string& key = std::string()) {
+    size_t      old = std::string::npos; // the key's last line, the one that counts
+    size_t      old_end = 0;
     size_t      at = std::string::npos;       // where the line goes...
     size_t      at_after = std::string::npos; // ...or the section, if there is none
     std::string current;
@@ -300,8 +305,22 @@ static void add_line(std::string& file, const std::string& section, const std::s
                 if (ch != ' ' && ch != '\t') current += ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch;
             }
         }
+        if (current == section && !key.empty()) {
+            size_t same = 0;
+            while (same < key.size() && (file[first + same] | 0x20) == key[same]) ++same; // keys are plain letters
+            const size_t next = file.find_first_not_of(" \t", first + same);
+            if (same == key.size() && next < eol && file[next] == '=') {
+                old = first;
+                old_end = eol;
+                while (old_end > old && (file[old_end - 1] == '\n' || file[old_end - 1] == '\r')) --old_end;
+            }
+        }
         if (current == section) at = eol;
         if (current == after) at_after = eol;
+    }
+    if (old != std::string::npos) {
+        file.replace(old, old_end - old, line);
+        return;
     }
     const std::string nl = file.find('\n') != std::string::npos && file.find("\r\n") == std::string::npos ? "\n" : "\r\n";
     std::string       added = line + nl;
@@ -313,16 +332,13 @@ static void add_line(std::string& file, const std::string& section, const std::s
     file.insert(at, added);
 }
 
-bool save_profile(const TabProfile& profile) {
-    const std::wstring path = config_path();
-    std::string        bytes;
-    if (!read_bytes(path, bytes) || bytes.find('\0') != std::string::npos) return false; // UTF-16: not read either
-    const std::string name = to_utf8(profile.name) + " = ";
-    add_line(bytes, "profiles", "", name + to_utf8(profile.command));
-    if (!profile.dir.empty()) add_line(bytes, "folders", "profiles", name + to_utf8(profile.dir));
-    if (bytes.size() > kMaxConfigBytes) return false;
+static bool read_for_change(const std::wstring& path, std::string& bytes) {
+    return read_bytes(path, bytes) && bytes.find('\0') == std::string::npos; // UTF-16: not read either
+}
 
-    // Written beside the file first, so that it is never there by half.
+// Written beside the file first, so that it is never there by half.
+static bool write_bytes(const std::wstring& path, const std::string& bytes) {
+    if (bytes.size() > kMaxConfigBytes) return false;
     const std::wstring fresh = path + L".new";
     const HANDLE file = CreateFileW(fresh.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
@@ -333,4 +349,26 @@ bool save_profile(const TabProfile& profile) {
     if (ok && ReplaceFileW(path.c_str(), fresh.c_str(), nullptr, 0, nullptr, nullptr)) return true;
     DeleteFileW(fresh.c_str());
     return false;
+}
+
+bool save_profile(const TabProfile& profile) {
+    const std::wstring path = config_path();
+    std::string        bytes;
+    if (!read_for_change(path, bytes)) return false;
+    const std::string name = to_utf8(profile.name) + " = ";
+    put_line(bytes, "profiles", "", name + to_utf8(profile.command));
+    if (!profile.dir.empty()) put_line(bytes, "folders", "profiles", name + to_utf8(profile.dir));
+    return write_bytes(path, bytes);
+}
+
+bool save_font(const std::wstring& family, float pt) {
+    const std::wstring path = config_path();
+    std::string        bytes;
+    if (!read_for_change(path, bytes)) return false;
+    const std::string before = bytes;
+    char              size[32];
+    std::snprintf(size, sizeof(size), "size = %g", static_cast<double>(pt));
+    if (!family.empty()) put_line(bytes, "font", "", "family = " + to_utf8(family), "family");
+    put_line(bytes, "font", "", size, "size");
+    return bytes == before || write_bytes(path, bytes);
 }

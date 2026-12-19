@@ -135,6 +135,10 @@ void ConPty::reader_loop() {
             Sleep(1); // UI thread is behind: wait, which back-pressures the child
         }
     }
+    AcquireSRWLockExclusive(&lock_);
+    const UINT end_msg = closing_ ? 0 : end_msg_;
+    ReleaseSRWLockExclusive(&lock_);
+    if (end_msg) PostMessageW(hwnd_, end_msg, 0, tag_);
 }
 
 void ConPty::take_output(std::string& out) {
@@ -185,6 +189,25 @@ bool ConPty::exited() const {
     return process_ && WaitForSingleObject(process_, 0) == WAIT_OBJECT_0;
 }
 
+DWORD ConPty::exit_code() const {
+    DWORD code = 0;
+    return process_ && GetExitCodeProcess(process_, &code) ? code : 0;
+}
+
+DWORD WINAPI ConPty::closer_thunk(void* hpc) {
+    ClosePseudoConsole(static_cast<HPCON>(hpc));
+    return 0;
+}
+
+void ConPty::end_output(UINT end_msg) {
+    if (!hpc_) return;
+    AcquireSRWLockExclusive(&lock_);
+    end_msg_ = end_msg;
+    ReleaseSRWLockExclusive(&lock_);
+    closer_ = CreateThread(nullptr, 0, closer_thunk, hpc_, 0, nullptr);
+    if (closer_) hpc_ = nullptr;
+}
+
 void ConPty::resize(int cols, int rows) {
     if (hpc_) ResizePseudoConsole(hpc_, COORD{static_cast<SHORT>(cols), static_cast<SHORT>(rows)});
 }
@@ -205,6 +228,7 @@ void ConPty::close() {
         ClosePseudoConsole(hpc_);
         hpc_ = nullptr;
     }
+    join(closer_);
     // Both threads use the pipe handles and this object: they end before either goes.
     join(writer_);
     close_handle(in_write_);

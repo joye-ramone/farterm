@@ -108,7 +108,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The zip holds `farterm.exe`, `farterm.example.ini`, the plugin folder
+The zip holds `farterm.exe`, `fbox.exe`, `farterm.example.ini`, the plugin folder
 `farterm`, the Far patch, this file and the licences. The plugin is compiled
 against the Far build named in the workflow (`FAR_SDK_REF`) and needs that
 build of Far or a newer one.
@@ -129,6 +129,38 @@ Pick from the menu with the number before an entry (`1` to `9`, then `0`), with
 the arrow keys and `Enter`, or click; `Esc` closes the empty window. There is no menu when `open` in `[tabs]` lists the tabs to start
 with, when `command` in `[terminal]` says what to run, or when the file has no
 profiles at all: then it is one tab with `%COMSPEC%`.
+
+### A box: one command in a small window
+
+`fbox.exe`, beside `farterm.exe`, runs a command in a small window of its own:
+the text and a thin frame, no bar and no tabs. The shell waits for it, and gets
+the command's exit code:
+
+```bat
+fbox --size 80x20 build.cmd && echo done
+fbox --at right,bottom --size 60x15 --keep cmd /c dir
+fbox -p ps
+```
+
+| Option | |
+| --- | --- |
+| `--size 80x20` | in cells; `--size 800x400px` is in pixels, frame included |
+| `--at 100,200` | where its top left corner goes, in pixels of the screen; or sides of the screen it is on: `left`, `center` or `right`, then `top`, `center` or `bottom`, as in `right,bottom` |
+| `--keep` | the window stays when the command has ended, until `Enter` or `Esc` |
+| `--top` | it stays over the other windows |
+
+After the options comes `-p` and a profile, or a command line; with neither it is
+the default profile. The window goes when the command ends, so `exit` closes a
+shell. `Ctrl+Shift+W`, or `Ctrl+C` in the shell that waits, closes it before that;
+the exit code then is not 0.
+
+**Alt and the left button**, anywhere in the window, move it; its edges size it.
+Copy, paste, search, zoom and the scrollbar are as in a full window. The keys for
+tabs, full screen and the list of keys go to the program instead.
+
+`farterm.exe --box` is the same window without the waiting, for a shortcut or a
+program that has no console. The options work without `--box` too, for a full
+window.
 
 To see what a program really sends, set the environment variable
 `FARTERM_DUMP` to a file name before starting farterm: every byte that comes
@@ -160,6 +192,13 @@ size = 12
   the line is left out, farterm takes the first of Cascadia Mono, Consolas,
   Courier New that it finds.
 - `size` is in points, 6 to 72. Bold and italic come from the same family.
+
+Neither has to be typed. **Font** in the menu of the "+" lists the monospace
+fonts installed; the window takes on each one as the arrow keys go over it, and
+`Left` and `Right` change the size. `Enter` or a click picks one and saves both
+lines; `Esc` goes back to what was there. `Ctrl`+wheel changes the size at any
+time, and it is saved when the wheel comes to rest. (Not in a box: its size is
+its own.) The rest of the file stays as it is.
 - `Ctrl`+wheel changes the size for the running window only; it is not saved.
 
 Tab profiles, and the default one:
@@ -238,14 +277,14 @@ Every key goes to the program in the tab, except these:
 | Key | What it does |
 | --- | --- |
 | `Ctrl+Shift+F1` | a list of these keys, and those of the picture view; again, or `Esc`, puts it away |
-| `Ctrl+Shift+T` / `Ctrl+Shift+W` | the menu of the "+" (profiles, settings, keys) / close tab |
-| `Ctrl+Shift+PgDn` / `Ctrl+Shift+PgUp` | next / previous tab |
+| `Ctrl+Shift+T` / `Ctrl+Shift+W` | the menu of the "+" (profiles, settings, keys, font) / close tab |
+| `Ctrl+Shift+PgDn` / `Ctrl+Shift+PgUp`, `Ctrl+Shift`+wheel down / up | next / previous tab |
 | `Ctrl+Shift+R` | name the tab (`Enter` keeps the name, `Esc` does not; an empty name gives the tab its own title back) |
 | `Ctrl+Shift+F` | search: type the text; `Enter` or `F3` goes to the match before, `Shift+Enter` or `Shift+F3` to the one after, `Esc` ends |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | copy the selection / paste |
 | `Shift+PgUp` / `Shift+PgDn` | page through history (not in full-screen programs; in Far, with the panels off) |
 | `PgUp` / `PgDn` | the same in Far with the panels off, where Far has no use for them (`PgDn` at the end of the output still goes to Far) |
-| `Ctrl`+wheel | zoom |
+| `Ctrl`+wheel | text size; it is saved |
 | `Alt+Shift+Enter` | full screen and back: the whole screen, no frame, no bar (a search text or a tab's name is typed in a small box at the top right) |
 
 While text is selected, `Enter`, `Ctrl+C` or `Ctrl+Ins` copy it and `Esc` drops
@@ -262,7 +301,7 @@ it.
   its cross to close it. The bare part of the bar moves the window; a
   double-click there maximizes it.
 - Click the "+" for a menu: the profiles, then the settings, the list of keys and
-  saving the tab as a profile. Click an entry, press its number, or use the arrow keys and `Enter`;
+  the font and saving the tab as a profile. Click an entry, press its number, or use the arrow keys and `Enter`;
   `Esc` or a click elsewhere puts the menu away. `Ctrl+Shift+T` shows the same
   menu in the middle of the window. Right-click the "+" to open the default profile.
 - The strip at the right edge is the scrollbar.
@@ -564,6 +603,7 @@ make farterm call on a server of the sender's choosing.
 | File | What is in it |
 | --- | --- |
 | `src/main.cpp` | Start-up: settings, the window, the first tabs, the message loop. |
+| `src/fbox.cpp` | `fbox.exe`: starts `farterm.exe --box` and waits for it. |
 | `src/app.h` | What the parts of the window share: the state of the application and of a tab. |
 | `src/window.cpp` | The window procedure, what is invalidated and painted, the grid's size, the frame without a caption. |
 | `src/tabs.cpp` | Opening, closing, switching and moving tabs; the taskbar icon and progress. |

@@ -204,7 +204,7 @@ void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp) {
     const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
 
     // Ctrl+Shift+F1: the list of keys, whatever else is on the screen.
-    if (down && ctrl && shift && !alt && vk == VK_F1) {
+    if (down && ctrl && shift && !alt && vk == VK_F1 && !app.box) {
         app.swallow_up_vk = vk;
         if (!held) toggle_keys(app);
         return;
@@ -245,14 +245,16 @@ void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     // Alt+Shift+Enter: full screen and back. (Alt+Enter is Far's.)
-    if (down && alt && shift && !ctrl && vk == VK_RETURN) {
+    if (down && alt && shift && !ctrl && vk == VK_RETURN && !app.box) {
         app.swallow_up_vk = vk;
         if (!held) toggle_fullscreen(app);
         return;
     }
 
-    // The terminal's other shortcuts, all on Ctrl+Shift.
+    // The terminal's other shortcuts, all on Ctrl+Shift. A box has no tabs: there
+    // the keys for them are the program's.
     if (down && ctrl && shift && !alt &&
+        !(app.box && (vk == 'T' || vk == 'R' || vk == VK_NEXT || vk == VK_PRIOR)) &&
         (vk == 'T' || vk == 'W' || vk == 'C' || vk == 'V' || vk == 'F' || vk == 'R' || vk == VK_NEXT ||
          vk == VK_PRIOR)) {
         app.swallow_up_vk = vk;
@@ -287,6 +289,12 @@ void on_key(App& app, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     Session& s = cur(app);
+
+    if (s.ended && down && (vk == VK_RETURN || vk == VK_ESCAPE)) { // nobody else is there for them
+        app.swallow_up_vk = vk;
+        if (!held) close_tab(app, app.active); // may close the window
+        return;
+    }
 
     // Shift+PgUp/PgDn page through history, and only while the application is
     // not full-screen (no mouse reporting, no alternate screen). Far enables
@@ -566,6 +574,16 @@ void on_mouse_wheel(App& app, WPARAM wp, LPARAM lp) {
     if (notches == 0) return;
     app.wheel_accum -= notches * WHEEL_DELTA;
 
+    if (app.popup.kind != PopupKind::None) {
+        popup_wheel(app, notches, (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) != 0);
+        return;
+    }
+
+    if ((GET_KEYSTATE_WPARAM(wp) & (MK_CONTROL | MK_SHIFT)) == (MK_CONTROL | MK_SHIFT)) { // down: the next tab
+        const int count = static_cast<int>(app.tabs.size());
+        if (count > 0) switch_tab(app, ((app.active - notches) % count + count) % count);
+        return;
+    }
     if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
         zoom(app, notches);
         return;

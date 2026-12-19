@@ -29,11 +29,14 @@
 inline constexpr UINT  kMsgPtyData = WM_APP + 1;      // lParam = session id
 inline constexpr UINT  kMsgChildExit = WM_APP + 2;    // lParam = session id
 inline constexpr UINT  kMsgImageDecoded = WM_APP + 3; // lParam = DecodedImage*
+inline constexpr UINT  kMsgOutputEnd = WM_APP + 5;    // lParam = session id: the program has ended and all it wrote is here
 inline constexpr UINT  kMsgKeepKeyboard = WM_APP + 4; // the focus left the window: is it still the one in front?
 inline constexpr UINT_PTR kSettleTimer = 1;
 inline constexpr UINT_PTR kBlinkTimer = 2;
 inline constexpr UINT_PTR kConsoleAdoptTimer = 3; // a new tab's console window is looked for
 inline constexpr UINT_PTR kConsoleChildTimer = 4; // a program has a window of its own in a console window
+inline constexpr UINT_PTR kFontSaveTimer = 5;     // the wheel has come to rest: the size goes into the settings
+inline constexpr UINT     kFontSaveMs = 1000;
 inline constexpr UINT     kSettleTickMs = 20;
 inline constexpr ULONGLONG kSettleQuietMs = 60;  // output must be quiet this long before the image is pinned
 inline constexpr ULONGLONG kSettleMaxMs = 300;   // ...but never wait longer than this
@@ -124,6 +127,7 @@ struct Overlay {
 struct Session {
     uint64_t     id = 0; // tag of this session's window messages
     std::wstring name;   // profile it was opened from: the tab's label until the program sets a title
+    bool         ended = false; // its program has ended, and what it wrote is kept (--keep)
     bool         empty = false; // no program: the window is open, but nothing has been picked yet
     std::wstring command; // what it runs...
     std::wstring dir;     // ...and the folder that was started in, if one was given
@@ -230,6 +234,7 @@ enum class PopupAction {
     None,        // a message that only tells something
     OpenProfile, // the menu of "+": a profile is opened as a tab, the entries after those are kMenuExtras
     Keys,        // the list of keys
+    Font,        // the list of fonts: the window shows the one the keyboard is on
     SaveProfile, // the first button saves the active tab as a profile, with the name typed
     CloseWindow, // the first button closes the window
 };
@@ -249,6 +254,11 @@ struct App {
     std::wstring started_with; // the command line farterm was started with, if any
     int          default_profile = 0; // in cfg.profiles: what a right-click on "+" opens
     bool         own_profiles = false; // the ini file has profiles; if not, cfg.profiles is the default command
+
+    bool  box = false;       // --box: a small window for one program - no bar, no tabs, moved by Alt+drag
+    bool  keep = false;      // --keep: a tab stays when its program has ended
+    bool  has_exit = false;  // the last program has ended...
+    DWORD exit_code = 0;     // ...with this, which becomes farterm's own
 
     bool      ready = false;
     bool      focused = false;
@@ -280,6 +290,10 @@ struct App {
     // keyboard and the mouse in the window are its own.
     PopupState  popup;
     PopupAction popup_action = PopupAction::None;
+
+    std::wstring font_family_before; // what the window goes back to when no font is picked from the list
+    float        font_pt_before = 0.0f;
+    bool         font_unsaved = false; // the wheel has changed the size: kFontSaveTimer writes it down
 
     Entry        entry = Entry::None;
     std::wstring entry_text;
@@ -339,6 +353,7 @@ void restart_blink(App& app);
 void update_title(App& app);
 void grid_size(App& app, int& cols, int& rows);
 SIZE window_size_for_grid(App& app, int cols, int rows);
+RECT unseen_frame(HWND hwnd);
 void layout(App& app);
 void change_font(App& app, const std::wstring& family, float pt);
 void zoom(App& app, int steps);
@@ -385,6 +400,8 @@ void show_message(App& app, const std::wstring& title, const std::wstring& text,
                   bool error, PopupAction action);
 void show_start_error(App& app, const std::wstring& command);
 void toggle_keys(App& app);
+void show_font_menu(App& app);
+void popup_wheel(App& app, int notches, bool ctrl);
 void close_popup(App& app);
 void popup_key(App& app, UINT vk, bool ctrl, bool shift, const wchar_t* chars, int char_count);
 void popup_char(App& app, wchar_t ch);
@@ -395,6 +412,8 @@ void popup_pointer_left(App& app);
 void apply_environment(App& app);
 void open_settings(App& app);
 void reload_settings(App& app);
+void keep_font(App& app);
+void keep_font_size(App& app);
 void ask_profile_name(App& app);
 bool check_profile_name(App& app);
 void save_tab_profile(App& app, const std::wstring& name);

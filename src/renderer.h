@@ -83,6 +83,9 @@ struct PopupState {
     std::wstring              value;         // ...with this in it...
     bool                      fresh = false; // ...which the first character typed replaces
     int                       split = 0;     // menu only: a line is drawn above this entry (0 = none)
+    int                       first = 0;     // menu only: the first entry shown when they do not all fit (those after `split` always are)
+    std::wstring              note;          // menu only: a line of text under the entries
+    POINT                     pointer{};     // menu only: where on the screen the pointer was: a menu that moves under it lights nothing
     bool                      centred = false; // menu only: in the middle of the window...
     int                       x = 0;         // ...or with its top left corner here, where it fits
     int                       y = 0;
@@ -97,7 +100,10 @@ struct PopupLayout {
     RECT              title{}; // message only, like `text`
     RECT              text{};
     RECT              input{}; // only if there is one
-    std::vector<RECT> items;
+    std::vector<RECT> items; // empty for an entry that is not shown
+    int               first = 0;   // menu only: the entries shown of those that scroll
+    int               visible = 0;
+    int               line_y = 0;  // menu only: the line between its two parts, 0 = none
 };
 
 // Everything about one frame that is not the terminal's own state.
@@ -152,6 +158,9 @@ public:
     bool set_dpi(UINT dpi);
     bool set_font(const std::wstring& family, float font_pt);
     const std::wstring& font_family() const { return family_; }
+    const std::wstring& font_used() const { return used_family_; } // the one found: `family`, or one of the built-in list
+    // The installed fonts whose characters are all equally wide, by name.
+    std::vector<std::wstring> monospace_fonts() const;
     float font_pt() const { return font_pt_; }
     void set_frames(FrameLines lines, bool round) {
         frame_lines_ = lines;
@@ -259,6 +268,7 @@ private:
     UINT16                                    space_glyph_[4] = {};
 
     std::wstring family_;
+    std::wstring used_family_;
     int          top_inset_ = 0;
     bool         bar_over_ = false;
     float font_pt_ = 12.0f;

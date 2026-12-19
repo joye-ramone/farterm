@@ -372,6 +372,89 @@ $menuProfiles = @('c = cmd.exe /k prompt $G', 'two = cmd.exe /k echo two>>ran.tx
 function Clear-Ran { Remove-Item "$WorkDir\ran.txt" -ErrorAction SilentlyContinue }
 function Get-Ran { if (Test-Path "$WorkDir\ran.txt") { @(Get-Content "$WorkDir\ran.txt").Count } else { 0 } }
 
+$tests['tabs: Ctrl+Shift+wheel goes through them'] = {
+    # Down is the next tab, up the one before, round the ends; the text keeps its size.
+    $ini = New-Ini 'tabwheel.ini' @('a = cmd.exe /k "title one& prompt $G"', 'b = cmd.exe /k "title two& prompt $G"', 'd = cmd.exe /k "title three& prompt $G"') 'a, b, d'
+    $before = [IO.File]::ReadAllText($ini)
+    foreach ($case in @('{TABDOWN:1}', 'two'), @('{TABDOWN:2}', 'three'), @('{TABUP:1}', 'three'), @('{TABDOWN:2}{TABDOWN:2}{TABUP:4}', 'one')) {
+        $r = Invoke-Drive 'tabwheel' $ini ('{CTRLSHIFT:33}{SLEEP:200}{CTRLSHIFT:34}{SLEEP:200}' + $case[0] + '{SLEEP:300}')
+        $script:last = $r
+        $title = "$($r -match '^title: ')"
+        if ($title -notlike "*$($case[1])*") { return "$($case[0]): expected the tab '$($case[1])', got [$title]" }
+    }
+    if ([IO.File]::ReadAllText($ini) -ne $before) { return 'the text size was changed and saved' }
+}
+
+$tests['font: the size the wheel gives is saved'] = {
+    # In its own line of the file, and nothing else in it changes.
+    $before = "; mine`r`n[font]`r`n;size = 20`r`nfamily = Consolas`r`n  Size=12`r`n; note`r`n[window]`r`ndim = 0`r`n[cursor]`r`nblink = no`r`n[profiles]`r`nc = cmd.exe /k prompt `$G`r`n[tabs]`r`nopen = c"
+    Write-File 'font.ini' $before
+    $r = Invoke-Drive 'fontwheel' "$WorkDir\font.ini" '{ZOOMIN:3}{ZOOMOUT:1}{SLEEP:1400}{SHOT:1}{ZOOMIN:1}{CLOSE}'   # the last notch just before the window goes
+    $script:last = $r
+    $now = [IO.File]::ReadAllText("$WorkDir\font.ini")
+    if ($now -ne $before.Replace('Size=12', 'size = 15')) { return "the settings file is now: [$now]" }
+}
+
+$tests['font: the list shows each one, Esc goes back, Enter saves'] = {
+    $ini = New-Ini 'font.ini' @('c = cmd.exe /k prompt $G') 'c'
+    $before = [IO.File]::ReadAllText($ini)
+    $list = '{CTRLSHIFT:84}{SLEEP:300}{END}{UP}{ENTER}{SLEEP:700}'
+    $r = Invoke-Drive 'font1' $ini ('{COMESBACK:1}{BOUNDS:1}{SHOT:1}' + $list + '{SHOT:2}{HOME}{SLEEP:300}{RIGHT}{RIGHT}{RIGHT}{SLEEP:300}{SHOT:3}{BOUNDS:2}{ESC}{SLEEP:400}{SHOT:4}{BOUNDS:3}' + $list + '{RIGHT}{RIGHT}{RIGHT}{SLEEP:200}{COMESBACK:2}{MINIMIZE}{ESC}{SLEEP:300}{COMESBACK:3}')
+    $script:last = $r
+    $b = $r | Where-Object { $_ -match '^bounds\d: (.*)$' } | ForEach-Object { $Matches[1] }
+    if ($b[0] -eq $b[1]) { return 'a larger font did not show: ' + $b[1] }
+    if ($b[0] -ne $b[2] -or (Test-Images "$WorkDir\font1_s1.png" "$WorkDir\font1_s4.png")) { return "Esc did not bring the old font back: $($b -join ', ')" }
+    $back = $r | Where-Object { $_ -match '^back\d: (.*)$' } | ForEach-Object { $Matches[1] }
+    if ($back[0] -eq $back[1] -or $back[0] -ne $back[2]) { return "minimized, the window kept the size of the other font: $($back -join ', ')" }
+    if ([IO.File]::ReadAllText($ini) -ne $before) { return 'the file was written without a font being picked' }
+    # Picked: in the file, and a new window looks the same.
+    $r = Invoke-Drive 'font2' $ini ($list + '{END}{SLEEP:300}{RIGHT}{ENTER}{SLEEP:500}{BOUNDS:1}')
+    $script:last += $r
+    $now = [IO.File]::ReadAllText($ini)
+    if (-not $now.StartsWith($before.TrimEnd()) -or $now -notmatch '\[font\]\r\nfamily = \S[^\r\n]*\r\nsize = 13\r\n$') { return "the settings file is now: [$now]" }
+    $r2 = Invoke-Drive 'font3' $ini '{BOUNDS:1}'
+    $script:last += $r2
+    $size = { param($x) ("$x" -replace '^.*bounds1: \S+ (\S+) .*$', '$1') }
+    if ((& $size $r) -ne (& $size $r2)) { return "another size after a new start: $(& $size $r) and $(& $size $r2)" }
+}
+
+$tests['box: size and place'] = {
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
+    Add-Type -AssemblyName System.Windows.Forms
+    $bounds = { param($name, $options) $r = Invoke-Drive $name $ini '{BOUNDS:1}{HIT:100:60}{SHOT:1}' -StartWaitMs 700 -ChildArgs "--box $options cmd.exe /k prompt `$G"
+        $script:last = $r; if ("$r" -match 'bounds1: (-?\d+),(-?\d+) (\d+)x(\d+) client (\d+)x(\d+)') { , [int[]]$Matches[1..6] } else { , @(0, 0, 0, 0, 0, 0) } }
+    $px = & $bounds 'boxpx' '--at 200,150 --size 500x300px'
+    if (($px[0..3] -join ' ') -ne '200 150 500 300') { return "asked for 500x300px at 200,150, got $($px -join ' ')" }
+    $a = & $bounds 'boxa' '--at 200,150 --size 60x15'; $b = & $bounds 'boxb' '--at 200,150 --size 70x18'
+    # Ten more columns and three more rows are whole cells, and nothing but the grid and the scrollbar is in it.
+    $cw = ($b[4] - $a[4]) / 10; $ch = ($b[5] - $a[5]) / 3
+    if ($a[5] -ne 15 * $ch -or $a[4] -le 60 * $cw -or $a[4] -gt 62 * $cw) { return "60x15 cells of ${cw}x$ch are $($a -join ' ')" }
+    $c = & $bounds 'boxc' '--size 40x8 --at right,bottom --top'
+    $fits = [Windows.Forms.Screen]::AllScreens | Where-Object { $w = $_.WorkingArea; $w.Right -eq $c[0] + $c[2] -and $w.Bottom -eq $c[1] + $c[3] }
+    if (-not $fits) { return "not in the corner of a screen: $($c -join ' ')" }
+}
+
+$tests['box: a command that ends closes it, and its code comes back'] = {
+    $fbox = "$(Split-Path $Exe)\fbox.exe"
+    if (-not (Test-Path $fbox)) { return 'SKIP: no fbox.exe beside farterm.exe' }
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G', 'five = cmd.exe /c exit 5') 'c'
+    # "start /min" opens the box minimized and without the keyboard.
+    $run = { param($options) Write-File 'box.cmd' "@start `"`" /min /wait `"$fbox`" $options`r`n@exit /b %errorlevel%`r`n"
+        $env:FARTERM_CONFIG = $ini; $since = Get-Date
+        try { & cmd.exe /d /c "$WorkDir\box.cmd" | Out-Null } finally { $env:FARTERM_CONFIG = $null }
+        "$LASTEXITCODE after $([int]((Get-Date) - $since).TotalSeconds)" }
+    $got = @((& $run 'cmd.exe /c exit 3'), (& $run '-p five'), (& $run '--size 50x10 cmd.exe /c "ping -n 4 127.0.0.1 >nul"'))
+    if ($got[0] -notmatch '^3 ' -or $got[1] -notmatch '^5 ' -or $got[2] -notmatch '^0 after [3-9]$') { return 'exit codes: ' + ($got -join ', ') }
+}
+
+$tests['box: --keep shows all of the output until Enter'] = {
+    $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
+    $r = Invoke-Drive 'keep' $ini '{SHOT:1}x{SLEEP:300}{SHOT:2}{ENTER}{SLEEP:800}' -StartWaitMs 1500 -ChildArgs '--box --keep --size 60x8 cmd.exe /c "for /l %i in (1,1,200) do @echo line %i"'
+    $script:last = $r
+    if (Test-Images "$WorkDir\keep_s1.png" "$WorkDir\keep_s2.png") { return 'a key changed what is shown' }
+    if ("$r" -notmatch 'process exited') { return 'Enter did not close it' }
+}
+
 $tests['darker without the keyboard'] = {
     # 1 with the keyboard, 2 without; 3 text that came meanwhile, drawn row by row; 4 the same drawn at once;
     # 5 a message over it: not darker still. The background is 4080C0, and 45% darker 234669.
@@ -418,8 +501,8 @@ $tests['menu: the default profile, by a right-click on "+" and by Enter'] = {
 
 $tests['menu: a number picks an entry'] = {
     $ini = New-Ini 'menu.ini' $menuProfiles 'c'
-    Clear-Ran   # 2 in the menu of "+", 2 on the number pad in that of Ctrl+Shift+T; 8 is no entry, and the menu stays for the 2 after it
-    $r = Invoke-Drive 'menunumber' $ini '{CLIENT:1089:595}{SLEEP:500}{CLICKPLUS}{SLEEP:300}2{SLEEP:1000}{CTRLSHIFT:84}{SLEEP:300}{SHOT:1}{VK:98}{SLEEP:1000}{CTRLSHIFT:84}{SLEEP:300}82{SLEEP:1000}'
+    Clear-Ran   # 2 in the menu of "+", 2 on the number pad in that of Ctrl+Shift+T; 9 is no entry, and the menu stays for the 2 after it
+    $r = Invoke-Drive 'menunumber' $ini '{CLIENT:1089:595}{SLEEP:500}{CLICKPLUS}{SLEEP:300}2{SLEEP:1000}{CTRLSHIFT:84}{SLEEP:300}{SHOT:1}{VK:98}{SLEEP:1000}{CTRLSHIFT:84}{SLEEP:300}92{SLEEP:1000}'
     $script:last = $r
     if ((Get-Ran) -ne 3) { return "the second profile was opened $(Get-Ran) times, expected 3" }
 }
@@ -497,7 +580,7 @@ $tests['settings: reload'] = {
     $ini = New-Ini 'reload.ini' @('c = cmd.exe /k prompt $G') 'c'
     New-Ini 'reload2.ini' @('c = cmd.exe /k prompt $G', 'two = cmd.exe /k echo two>>ran.txt') 'c' "[colors]`r`nbackground = 102030`r`n[font]`r`nsize = 16`r`n" | Out-Null
     Clear-Ran
-    $reload = '{CTRLSHIFT:84}{SLEEP:300}{END}{UP}{UP}{ENTER}{SLEEP:600}'   # the last entry but two
+    $reload = '{CTRLSHIFT:84}{SLEEP:300}{END}{UP}{UP}{UP}{ENTER}{SLEEP:600}'   # the last entry but three
     $t = '{CLIENT:1089:595}{SLEEP:500}{SHOT:1}copy /y reload2.ini reload.ini{ENTER}{SLEEP:500}' + $reload + '{SHOT:2}{CTRLSHIFT:84}{SLEEP:300}{DOWN}{ENTER}{SLEEP:1200}' +
          'del reload.ini{ENTER}{SLEEP:500}' + $reload + '{SHOT:3}{ENTER}{SLEEP:300}{SHOT:4}'
     $r = Invoke-Drive 'reload' $ini $t
@@ -525,7 +608,7 @@ $tests['settings: a file that cannot be opened'] = {
 $tests['keys: Ctrl+Shift+F1 shows them and puts them away'] = {
     $f1 = '{CTRLSHIFT:112}{SLEEP:300}'
     $ini = New-Ini 'keys.ini' $menuProfiles 'c'
-    $r = Invoke-Drive 'winf1' $ini ('{CLIENT:1089:595}{SLEEP:500}{SHOT:1}' + $f1 + '{SHOT:2}{WINDOWS:1}' + $f1 + '{SHOT:3}{CLICKPLUS}{SLEEP:200}{END}{UP}{ENTER}{SLEEP:300}{SHOT:4}{ESC}{SLEEP:300}{SHOT:5}')
+    $r = Invoke-Drive 'winf1' $ini ('{CLIENT:1089:595}{SLEEP:500}{SHOT:1}' + $f1 + '{SHOT:2}{WINDOWS:1}' + $f1 + '{SHOT:3}{CLICKPLUS}{SLEEP:200}{END}{UP}{UP}{ENTER}{SLEEP:300}{SHOT:4}{ESC}{SLEEP:300}{SHOT:5}')
     $script:last = $r
     if (-not ($r -match '^windows1: 1 ')) { return 'the list is not drawn in the window: ' + (($r -match '^windows') -join ' | ') }
     if (-not (Test-Images "$WorkDir\winf1_s1.png" "$WorkDir\winf1_s2.png")) { return 'Ctrl+Shift+F1 drew nothing' }

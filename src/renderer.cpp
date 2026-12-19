@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <dwrite_1.h>
 #include <iterator>
 #include <string>
 
@@ -53,6 +54,33 @@ bool Renderer::set_font(const std::wstring& family, float font_pt) {
     return false;
 }
 
+std::vector<std::wstring> Renderer::monospace_fonts() const {
+    std::vector<std::wstring>     names;
+    ComPtr<IDWriteFontCollection> collection;
+    if (FAILED(dwrite_->GetSystemFontCollection(&collection))) return names;
+    for (UINT32 i = 0; i < collection->GetFontFamilyCount(); ++i) {
+        ComPtr<IDWriteFontFamily>       family;
+        ComPtr<IDWriteFont>             font;
+        ComPtr<IDWriteFont1>            font1;
+        ComPtr<IDWriteLocalizedStrings> strings;
+        if (FAILED(collection->GetFontFamily(i, &family)) ||
+            FAILED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STRETCH_NORMAL,
+                                                DWRITE_FONT_STYLE_NORMAL, &font)) ||
+            FAILED(font.As(&font1)) || !font1->IsMonospacedFont() || font->IsSymbolFont())
+            continue;
+        BOOL letters = FALSE;
+        if (FAILED(font->HasCharacter(L'M', &letters)) || !letters || FAILED(family->GetFamilyNames(&strings))) continue;
+        UINT32 index = 0;
+        BOOL   exists = FALSE;
+        if (FAILED(strings->FindLocaleName(L"en-us", &index, &exists)) || !exists) index = 0;
+        wchar_t name[128];
+        if (SUCCEEDED(strings->GetString(index, name, 128))) names.emplace_back(name);
+    }
+    std::sort(names.begin(), names.end(),
+              [](const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
+    return names;
+}
+
 // Everything is made first and only then put in place, so a failure half way
 // leaves the renderer with the complete set it had.
 bool Renderer::build_fonts() {
@@ -96,6 +124,7 @@ bool Renderer::build_fonts() {
                                          DWRITE_FONT_STRETCH_NORMAL, bar_em, L"", &bar_format)))
         return false;
 
+    used_family_ = family_name;
     em_px_ = em_px;
     bar_format_ = bar_format;
     for (int i = 0; i < 4; ++i) {

@@ -12,6 +12,9 @@
 #   {CLIENT:w:h}                                    resize so the client area is w x h pixels
 #   {CLICK:x:y} {DBLCLICK:x:y} {RCLICK:x:y} {MCLICK:x:y} {DRAG:x1:y1:x2:y2}   (client pixels)
 #   {WHEELUP:n:x:y} {WHEELDN:n:x:y} {ZOOMIN:n} {ZOOMOUT:n}
+#   {MINIMIZE}    out of sight for good: coming back would take the keyboard
+#   {COMESBACK:n} print the size a minimized window will come back with as "back<n>: wxh"
+#   {TABDOWN:n} {TABUP:n}                             the wheel with Ctrl and Shift
 #   {SHOT:n}      save the window as <Out>_s<n>.png      {SCREEN:n}  the same from the screen, frame included
 #   {REPAINT}     make the window draw itself again in full
 #   {FOCUS:1|0}   the look of the active / inactive window, without the keyboard
@@ -22,6 +25,7 @@
 #   {KEYDOWN:n} {REPEAT:n:times:ms} {KEYUP:n}   a key held down: pressed, repeating every so many ms, let go
 #   {CLICKPLUS}   click the "+" of the title bar, wherever it is: its menu opens      {RCLICKPLUS}  right-click it
 #   {MENUITEM:n}  click entry n (from 0) of the menu {CLICKPLUS} opened: one of the profiles
+#   {BOUNDS:n}    print the window's visible bounds and the grid's area as "bounds<n>: x,y wxh client wxh"
 #   {WINDOWS:n}   print the visible windows of the program as "windows<n>: <count> <classes>"
 #
 # The keys are posted, not pressed. {CTRL:vk} and the like therefore reach the
@@ -171,6 +175,10 @@ public static class W {
   }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
+  public static string Bounds(IntPtr h) {
+    RECT r, c; if (DwmGetWindowAttribute(h, 9, out r, 16) != 0) return "none";
+    GetClientRect(h, out c); return r.L + "," + r.T + " " + (r.R - r.L) + "x" + (r.B - r.T) + " client " + c.R + "x" + c.B;
+  }
   // Photographs the window as it is on screen, frame line included: puts it on top without activating it,
   // copies its visible bounds plus a margin, then puts it back behind everything.
   public static string Screen(IntPtr h, string path, int margin) {
@@ -185,6 +193,12 @@ public static class W {
   }
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
   // Hands the keyboard back to the window that had it before a test window took it.
+  [StructLayout(LayoutKind.Sequential)] public struct PLACE { public int length, flags, showCmd, minX, minY, maxX, maxY; public RECT normal; }
+  [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr h, ref PLACE p);
+  public static string ComesBack(IntPtr h) {
+    PLACE p = new PLACE(); p.length = Marshal.SizeOf(typeof(PLACE)); GetWindowPlacement(h, ref p);
+    return (p.normal.R - p.normal.L) + "x" + (p.normal.B - p.normal.T);
+  }
   public static bool GiveBack(IntPtr h, IntPtr prev) {
     uint pid; uint tid = GetWindowThreadProcessId(h, out pid);
     // Minimizing the foreground window hands the keyboard to the window that had it before.
@@ -277,6 +291,7 @@ try {
             elseif ($name -eq 'KEYUP') { [W]::KeyEdge($h, [uint32]$arg, $false, $true) }
             elseif ($name -eq 'REPEAT') { for ($q = 0; $q -lt [int]$arg2; $q++) { [W]::KeyEdge($h, [uint32]$arg, $true, $true); Start-Sleep -Milliseconds ([int]$arg3) } }
             elseif ($name -eq 'VK') { [W]::Key($h, [uint32]$arg, $false) }
+            elseif ($name -eq 'BOUNDS') { "bounds$($arg): " + [W]::Bounds($h) }
             elseif ($name -eq 'WINDOWS') { "windows$($arg): " + [W]::Windows([uint32]$p.Id) }
             elseif ($name -eq 'RCLICKPLUS' -or $name -eq 'CLICKPLUS') {
                 # The bar ends where a point in the middle of the window stops being "caption";
@@ -307,6 +322,9 @@ try {
             elseif ($name -eq 'SHIFT') { "chord shift+$arg " + [W]::Chord($h, 0x10, 0xA0, [uint32]$arg, $false) }
             elseif ($name -eq 'ZOOMIN') { [void][W]::PostMessageW($h, 0x20A, [IntPtr](((120 * [int]$arg) -shl 16) -bor 8), [IntPtr]::Zero); Start-Sleep -Milliseconds 300 }
             elseif ($name -eq 'ZOOMOUT') { [void][W]::PostMessageW($h, 0x20A, [IntPtr]([int64](((-120 * [int]$arg) -shl 16) -bor 8)), [IntPtr]::Zero); Start-Sleep -Milliseconds 300 }
+            elseif ($name -eq 'MINIMIZE') { [void][W]::ShowWindow($h, 7); Start-Sleep -Milliseconds 200 }
+            elseif ($name -eq 'COMESBACK') { "back${arg}: " + [W]::ComesBack($h) }
+            elseif ($name -eq 'TABDOWN' -or $name -eq 'TABUP') { $by = if ($name -eq 'TABUP') { 120 } else { -120 }; [void][W]::PostMessageW($h, 0x20A, [IntPtr]([int64]((($by * [int]$arg) -shl 16) -bor 12)), [IntPtr]::Zero); Start-Sleep -Milliseconds 200 }
             elseif ($name -eq 'WHEELUP') { $wx = if ($arg2) { [int]$arg2 } else { 300 }; $wy = if ($arg3) { [int]$arg3 } else { 300 }; [void][W]::PostMessageW($h, 0x20A, [IntPtr]((120 * [int]$arg) -shl 16), [IntPtr][W]::ScreenLParam($h, $wx, $wy)); Start-Sleep -Milliseconds 50 }
             elseif ($name -eq 'WHEELDN') { $wx = if ($arg2) { [int]$arg2 } else { 300 }; $wy = if ($arg3) { [int]$arg3 } else { 300 }; [void][W]::PostMessageW($h, 0x20A, [IntPtr]([int64]((-120 * [int]$arg) -shl 16)), [IntPtr][W]::ScreenLParam($h, $wx, $wy)); Start-Sleep -Milliseconds 50 }
             elseif ($name -eq 'CLICK') { $lp = [IntPtr](([int]$arg2 -shl 16) -bor [int]$arg); [void][W]::PostMessageW($h, 0x200, [IntPtr]::Zero, $lp); Start-Sleep -Milliseconds 30; [void][W]::PostMessageW($h, 0x201, [IntPtr]1, $lp); Start-Sleep -Milliseconds 30; [void][W]::PostMessageW($h, 0x202, [IntPtr]::Zero, $lp); Start-Sleep -Milliseconds 30 }

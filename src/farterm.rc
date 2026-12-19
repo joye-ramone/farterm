@@ -1,8 +1,16 @@
-// farterm.exe's icon and the version shown in its Properties.
+// The icon of farterm.exe and fbox.exe, and the version shown in their Properties.
 #include <winver.h>
 
 #include "resource.h"
 #include "version.h"
+
+#ifdef FBOX
+#define DESCRIPTION "farterm box: a command in a small window"
+#define NAME "fbox"
+#else
+#define DESCRIPTION "farterm"
+#define NAME "farterm"
+#endif
 
 IDI_FARTERM ICON "farterm.ico"
 
@@ -19,12 +27,12 @@ BEGIN
     BEGIN
         BLOCK "040904B0" // English (United States), Unicode
         BEGIN
-            VALUE "FileDescription", "farterm"
+            VALUE "FileDescription", DESCRIPTION
             VALUE "ProductName", "farterm"
             VALUE "FileVersion", FARTERM_VERSION_TEXT
             VALUE "ProductVersion", FARTERM_VERSION_TEXT
-            VALUE "InternalName", "farterm"
-            VALUE "OriginalFilename", "farterm.exe"
+            VALUE "InternalName", NAME
+            VALUE "OriginalFilename", NAME ".exe"
             VALUE "LegalCopyright", "MIT licence"
             VALUE "Comments", "https://github.com/joye-ramone/farterm"
         END

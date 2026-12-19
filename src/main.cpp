@@ -43,6 +43,10 @@
 // Shift+drag always does (Far asks for the mouse). Double-click selects a word.
 // Right-click (Shift+right-click under Far) copies the selection, or pastes.
 
+// With --box it is a small window for one program: the grid and a thin frame, no
+// bar, no tabs. Alt+drag moves it, and it goes when the program ends, with the
+// program's exit code. fbox.exe starts one and waits for it.
+//
 // This file is the start-up only. The rest of the window is in window.cpp (the
 // window procedure, painting, the frame), tabs.cpp, input.cpp (keys, mouse,
 // selection), entry.cpp (typing into the bar), popup.cpp (the menu and messages),
@@ -51,11 +55,66 @@
 
 #include "app.h"
 
+#include <cwchar>
+
+// A place across the screen, or down it.
+enum class Side { None, Low, Middle, High };
+
 // What farterm was started with.
 struct Arguments {
     std::vector<std::wstring> profiles; // each -p (or --profile) and the name after it
     std::wstring              command;  // the rest, verbatim: a command line to run
+    bool                      box = false;
+    bool                      keep = false;
+    bool                      top = false;
+    int                       cols = 0; // --size in cells...
+    int                       rows = 0;
+    int                       width = 0; // ...or the window's in pixels, as it is seen
+    int                       height = 0;
+    bool                      placed = false; // --at: each is a side, or pixels of the screen
+    Side                      side_x = Side::None;
+    Side                      side_y = Side::None;
+    int                       x = 0;
+    int                       y = 0;
+    std::wstring              error; // an option that makes no sense
 };
+
+static bool to_number(const std::wstring& text, int low, int high, int& out) {
+    wchar_t*   end = nullptr;
+    const long value = std::wcstol(text.c_str(), &end, 10);
+    if (text.empty() || *end || value < low || value > high) return false;
+    out = static_cast<int>(value);
+    return true;
+}
+
+// "80x20" is cells, "800x400px" pixels.
+static bool parse_size(std::wstring text, Arguments& args) {
+    const bool pixels = text.size() > 2 && _wcsicmp(text.c_str() + text.size() - 2, L"px") == 0;
+    if (pixels) text.resize(text.size() - 2);
+    const size_t x = text.find_first_of(L"xX");
+    if (x == std::wstring::npos) return false;
+    const std::wstring w = text.substr(0, x);
+    const std::wstring h = text.substr(x + 1);
+    if (pixels) return to_number(w, 50, 30000, args.width) && to_number(h, 20, 30000, args.height);
+    return to_number(w, 10, 500, args.cols) && to_number(h, 1, 300, args.rows);
+}
+
+static bool parse_side(const std::wstring& text, const wchar_t* low, const wchar_t* high, Side& side, int& value) {
+    side = _wcsicmp(text.c_str(), low) == 0         ? Side::Low
+           : _wcsicmp(text.c_str(), L"center") == 0 ? Side::Middle
+           : _wcsicmp(text.c_str(), high) == 0      ? Side::High
+                                                    : Side::None;
+    return side != Side::None || to_number(text, -100000, 100000, value);
+}
+
+// "100,200", "right,bottom", "center,40"
+static bool parse_place(const std::wstring& text, Arguments& args) {
+    const size_t comma = text.find(L',');
+    args.placed = comma != std::wstring::npos &&
+                  parse_side(text.substr(0, comma), L"left", L"right", args.side_x, args.x) &&
+                  parse_side(text.substr(comma + 1), L"top", L"bottom", args.side_y, args.y);
+    return args.placed;
+}
 
 static Arguments read_arguments() {
     Arguments      args;
@@ -76,6 +135,28 @@ static Arguments read_arguments() {
     for (;;) {
         const wchar_t* const here = p;
         const std::wstring   option = word();
+        if (option == L"--box") {
+            args.box = true;
+            continue;
+        }
+        if (option == L"--keep") {
+            args.keep = true;
+            continue;
+        }
+        if (option == L"--top") {
+            args.top = true;
+            continue;
+        }
+        if (option == L"--size" || option == L"--at") {
+            const bool         size = option == L"--size";
+            const std::wstring value = word();
+            if (!(size ? parse_size(value, args) : parse_place(value, args)) && args.error.empty())
+                args.error = option + L" " + value +
+                             (size ? L"\n\nA size is 80x20 (cells) or 800x400px (pixels)."
+                                   : L"\n\nA place is 100,200 (pixels of the screen) or sides of it:\n"
+                                     L"left, center or right, then top, center or bottom, as in right,bottom.");
+            continue;
+        }
         if (option != L"-p" && option != L"--profile") {
             args.command = here;
             return args;
@@ -89,17 +170,24 @@ static Arguments read_arguments() {
 // the command line, else those listed in the ini file. Returns false if the only
 // thing there was to run could not be started.
 static bool open_first_tabs(App& app, const Arguments& args) {
+    if (!args.error.empty()) {
+        show_message(app, L"Option not understood", args.error, {L"OK"}, true, PopupAction::None);
+        return false;
+    }
     std::wstring missing;
     const auto   open = [&](const std::wstring& name) {
         const TabProfile* profile = app.own_profiles ? find_profile(app.cfg, name) : nullptr;
         if (profile) open_profile(app, static_cast<int>(profile - app.cfg.profiles.data()));
         return profile != nullptr;
     };
+    // A box holds one program: the first thing named, or else the default profile.
     for (const std::wstring& name : args.profiles)
-        if (!open(name)) missing += (missing.empty() ? L"" : L"\n") + name;
-    if (!args.command.empty()) open_tab(app, args.command, std::wstring());
+        if (!(app.box && !app.tabs.empty()) && !open(name)) missing += (missing.empty() ? L"" : L"\n") + name;
+    if (!args.command.empty() && !(app.box && !args.profiles.empty())) open_tab(app, args.command, std::wstring());
 
-    if (args.profiles.empty() && args.command.empty()) {
+    if (app.box && args.profiles.empty() && args.command.empty()) {
+        open_profile(app, app.default_profile);
+    } else if (args.profiles.empty() && args.command.empty()) {
         for (const std::wstring& name : app.cfg.open) open(name);
         // Nothing to choose from, or the file says what to run: no menu.
         if (app.cfg.open.empty() && (!app.own_profiles || !app.cfg.command.empty()))
@@ -112,7 +200,37 @@ static bool open_first_tabs(App& app, const Arguments& args) {
         show_message(app, L"No such profile", missing + L"\n\nIn farterm.ini: " + (names.empty() ? L"none" : names),
                      {L"OK"}, true, PopupAction::None);
     }
-    return !app.tabs.empty() || (args.command.empty() && app.own_profiles);
+    return !app.tabs.empty() || (args.command.empty() && app.own_profiles && !app.box);
+}
+
+// The size and the place asked for, or the size from the settings where Windows
+// put the window. What is seen of the window counts, not the room around it.
+static void place_window(App& app, const Arguments& args) {
+    const RECT unseen = unseen_frame(app.hwnd);
+    SIZE       size = window_size_for_grid(app, args.cols ? args.cols : app.cfg.cols, args.rows ? args.rows : app.cfg.rows);
+    if (args.width && args.error.empty())
+        size = SIZE{args.width + unseen.left + unseen.right, args.height + unseen.top + unseen.bottom};
+
+    POINT at{};
+    if (args.placed) {
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        GetMonitorInfoW(MonitorFromWindow(app.hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
+        const RECT& work = monitor.rcWork;
+        const auto  along = [](Side side, int value, LONG low, LONG high, LONG before, LONG after, LONG length) {
+            const LONG seen = length - before - after;
+            switch (side) {
+            case Side::Low: return low - before;
+            case Side::Middle: return low + (high - low - seen) / 2 - before;
+            case Side::High: return high - seen - before;
+            default: return value - before;
+            }
+        };
+        at.x = along(args.side_x, args.x, work.left, work.right, unseen.left, unseen.right, size.cx);
+        at.y = along(args.side_y, args.y, work.top, work.bottom, unseen.top, unseen.bottom, size.cy);
+    }
+    SetWindowPos(app.hwnd, nullptr, at.x, at.y, size.cx, size.cy,
+                 (args.placed ? 0 : SWP_NOMOVE) | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
@@ -125,6 +243,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
     const Arguments args = read_arguments();
     app.started_with = args.command;
+    app.box = args.box;
+    app.keep = args.keep;
     set_profiles(app);
 
     WNDCLASSEXW wc{};
@@ -141,13 +261,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     // Drawing stops at child windows: the only ones are the console windows of
     // the tabs (conwin.cpp), which cover something only where a program has a picture.
     const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-    app.hwnd = CreateWindowExW(0, wc.lpszClassName, L"farterm", style, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, nullptr,
+    app.hwnd = CreateWindowExW(args.top ? WS_EX_TOPMOST : 0, wc.lpszClassName, L"farterm", style, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, nullptr,
                                nullptr, instance, &app);
     if (!app.hwnd) return 1;
 
     DragAcceptFiles(app.hwnd, TRUE);
     app.taskbar_message = RegisterWindowMessageW(L"TaskbarButtonCreated");
     ChangeWindowMessageFilterEx(app.hwnd, app.taskbar_message, MSGFLT_ALLOW, nullptr); // when farterm runs as administrator
+
+    // To the screen it goes to first: another one may have another DPI.
+    if (args.placed && args.side_x == Side::None && args.side_y == Side::None)
+        SetWindowPos(app.hwnd, nullptr, args.x, args.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (args.box) { // text goes into the corners, so they are not cut off
+        const DWM_WINDOW_CORNER_PREFERENCE square = DWMWCP_DONOTROUND;
+        DwmSetWindowAttribute(app.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &square, sizeof(square));
+    }
 
     const UINT dpi = GetDpiForWindow(app.hwnd);
     if (!app.renderer.init(app.hwnd, app.cfg.font_family, app.cfg.font_pt, dpi)) {
@@ -159,15 +287,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     app.renderer.set_frames(app.cfg.frame_lines, app.cfg.frame_round);
 
     // Size the window so the client area holds the bar and the initial grid exactly.
-    const SIZE size = window_size_for_grid(app, app.cfg.cols, app.cfg.rows);
-    SetWindowPos(app.hwnd, nullptr, 0, 0, size.cx, size.cy,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    place_window(app, args);
 
     // Show first, spawn second: the launcher may ask for a maximized window, and
     // the child should start at the final grid size. Resizing a console right
     // after a full-screen program has painted makes conhost reflow that paint
     // into its buffer.
     ShowWindow(app.hwnd, show);
+    // Once it is on the screen Windows knows for certain what is seen of it.
+    if ((args.placed || args.width) && !IsIconic(app.hwnd) && !IsZoomed(app.hwnd)) {
+        if (const UINT now = GetDpiForWindow(app.hwnd); now != dpi) app.renderer.set_dpi(now);
+        place_window(app, args);
+    }
 
     apply_environment(app);
 

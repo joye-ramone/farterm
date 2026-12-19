@@ -55,18 +55,30 @@ PopupLayout Renderer::popup_layout(const PopupState& popup) const {
             text_w = std::max(text_w, static_cast<int>(ui_text_size(text, 0.0f).cx));
         }
         text_w += kNumberChars * u;
-        const int gap = popup.split > 0 ? line / 3 : 0; // holds the line between the two parts
+        if (!popup.note.empty()) text_w = std::max(text_w, static_cast<int>(ui_text_size(popup.note, 0.0f).cx));
+        const bool parts = popup.split > 0 || !popup.note.empty();
+        const int  gap = parts ? line / 3 : 0; // holds the line between the two parts
+        const int  list = popup.split > 0 ? popup.split : count; // these scroll if the window is too low for them all
+        const int  below = count - list + (popup.note.empty() ? 0 : 1);
+        l.visible = std::clamp((h - top_inset_ - gap - 2) / line - below, 1, list);
+        l.first = std::clamp(popup.first, 0, list - l.visible);
         const int box_w = std::max(text_w + 4 * u, 14 * u) + 2;
-        const int box_h = count * line + gap + 2;
+        const int box_h = (l.visible + below) * line + gap + 2;
         const int x = popup.centred ? (w - box_w) / 2 : std::min(popup.x, w - box_w);
         const int y = popup.centred ? top_inset_ + (h - top_inset_ - box_h) / 2 : std::min(popup.y, h - box_h);
         const int left = std::max(0, x);
         const int top = std::max(0, y);
         l.box = RECT{left, top, left + box_w, top + box_h};
-        for (int i = 0; i < count; ++i) {
-            const int item_top = top + 1 + i * line + (i >= popup.split ? gap : 0);
-            l.items.push_back(RECT{left + 1, item_top, left + box_w - 1, item_top + line});
-        }
+        const auto row = [&](int n) { // the n-th line of the box
+            const int row_top = top + 1 + n * line + (n >= l.visible ? gap : 0);
+            return RECT{left + 1, row_top, left + box_w - 1, row_top + line};
+        };
+        for (int i = 0; i < count; ++i)
+            l.items.push_back(i >= list                                        ? row(l.visible + i - list)
+                              : i < l.first || i >= l.first + l.visible ? RECT{}
+                                                                               : row(i - l.first));
+        if (!popup.note.empty()) l.text = row(l.visible + below - 1);
+        if (parts) l.line_y = top + 1 + l.visible * line + gap / 2;
         return l;
     }
     if (popup.kind != PopupKind::Message) return l;
@@ -130,6 +142,7 @@ void Renderer::draw_popup(const PopupState& popup) {
     if (popup.kind == PopupKind::Menu) {
         box(l.box, 0x2B2B2B);
         for (size_t i = 0; i < l.items.size(); ++i) {
+            if (l.items[i].bottom == 0) continue; // scrolled out
             const bool current = static_cast<int>(i) == popup.current;
             if (current) box(l.items[i], 0x454545);
             const std::wstring& item = popup.items[i];
@@ -145,9 +158,14 @@ void Renderer::draw_popup(const PopupState& popup) {
                 text(key, right, pad, 0x8C8C8C, false, false);
             }
         }
-        if (popup.split > 0 && popup.split < static_cast<int>(l.items.size())) {
-            const int y = (l.items[static_cast<size_t>(popup.split) - 1].bottom + l.items[static_cast<size_t>(popup.split)].top) / 2;
-            box(RECT{l.box.left + 1, y, l.box.right - 1, y + 1}, 0x454545);
+        if (l.line_y) box(RECT{l.box.left + 1, l.line_y, l.box.right - 1, l.line_y + 1}, 0x454545);
+        if (!popup.note.empty()) text(popup.note, l.text, pad, 0x8C8C8C, false, false);
+        const int list = popup.split > 0 ? popup.split : static_cast<int>(l.items.size());
+        if (l.visible < list) { // how far down the list this is
+            const int track = l.visible * bar_height();
+            const int height = std::max(bar_cell_w_, track * l.visible / list);
+            const int y = l.box.top + 1 + (track - height) * l.first / (list - l.visible);
+            box(RECT{l.box.right - 5, y, l.box.right - 2, y + height}, 0x787878);
         }
         outline(l.box, 0x5A5A5A);
         return;
@@ -188,15 +206,26 @@ void Renderer::draw_popup(const PopupState& popup) {
 // ---- showing one, and what the keys and the mouse do to it -----------------
 
 static void choose(App& app, int index);
+static void show_current(App& app);
 
 // Whatever the mouse or the keyboard was in the middle of is over.
 static void begin_popup(App& app) {
+    if (app.popup_action == PopupAction::Font) close_popup(app); // the font that was only looked at goes
     if (!app.ready) return; // at start: nothing is going on yet
     end_entry(app, true);
     app.sel.dragging = false;
     app.scroll_hot = false;
     if (GetCapture() == app.hwnd) ReleaseCapture(); // WM_CAPTURECHANGED lets go of what was dragged
     set_bar_state(app, BarHit{}, BarHit{});
+}
+
+// Scrolls a menu so that the entry the keyboard is on is in view.
+static void show_current(App& app) {
+    PopupState&       p = app.popup;
+    const PopupLayout l = app.renderer.popup_layout(p);
+    const int         list = p.split > 0 ? p.split : static_cast<int>(p.items.size());
+    p.first = l.first;
+    if (p.current >= 0 && p.current < list) p.first = std::clamp(p.first, p.current - l.visible + 1, p.current);
 }
 
 // `menu` says what is in it, where it goes and which entry is lit at first.
@@ -206,6 +235,8 @@ void show_menu(App& app, PopupState menu, PopupAction action) {
     app.popup = std::move(menu);
     app.popup.kind = PopupKind::Menu;
     app.popup_action = action;
+    GetCursorPos(&app.popup.pointer);
+    show_current(app);
     invalidate_all(app);
 }
 
@@ -239,8 +270,10 @@ void show_start_error(App& app, const std::wstring& command) {
 void close_popup(App& app) {
     if (app.popup.kind == PopupKind::None) return;
     const bool pressed = app.popup.pressed;
+    const bool font = app.popup_action == PopupAction::Font;
     app.popup = PopupState{};
     app.popup_action = PopupAction::None;
+    if (font) change_font(app, app.font_family_before, app.font_pt_before); // the same, if one was picked
     if (pressed && GetCapture() == app.hwnd) ReleaseCapture();
     invalidate_all(app);
 }
@@ -255,6 +288,7 @@ void toggle_keys(App& app) {
         {L"Ctrl+Shift+T", L"profiles and settings"},
         {L"Ctrl+Shift+W", L"close the tab"},
         {L"Ctrl+Shift+PgDn / PgUp", L"next / previous tab"},
+        {L"Ctrl+Shift+Wheel", L"the same"},
         {L"Ctrl+Shift+R", L"name the tab"},
         {L"Ctrl+Shift+F", L"search"},
         {L"Ctrl+Shift+C / V", L"copy / paste"},
@@ -288,13 +322,62 @@ void toggle_keys(App& app) {
     show_message(app, L"Keys", text, {L"OK"}, false, PopupAction::Keys);
 }
 
+// ---- the fonts -------------------------------------------------------------
+// The window takes on the font the keyboard is on while the list is up. One that
+// is picked stays and goes into the settings; otherwise the old one comes back.
+
+static std::wstring font_note(const App& app) {
+    wchar_t note[80];
+    std::swprintf(note, 80, L"%g pt    Left / Right, Ctrl+Wheel: size", static_cast<double>(app.renderer.font_pt()));
+    return note;
+}
+
+void show_font_menu(App& app) {
+    const std::wstring& used = app.renderer.font_used();
+    PopupState          menu;
+    menu.items = app.renderer.monospace_fonts();
+    const auto same = [&](const std::wstring& name) { return _wcsicmp(name.c_str(), used.c_str()) == 0; };
+    auto       at = std::find_if(menu.items.begin(), menu.items.end(), same);
+    if (at == menu.items.end()) at = menu.items.insert(menu.items.begin(), used); // named in the file, whatever it is
+    menu.current = static_cast<int>(at - menu.items.begin());
+    menu.centred = true;
+    menu.note = font_note(app);
+    app.font_family_before = app.renderer.font_family();
+    app.font_pt_before = app.renderer.font_pt();
+    show_menu(app, std::move(menu), PopupAction::Font);
+}
+
+static void try_font(App& app, int index, int steps) {
+    const std::wstring family = index >= 0 ? app.popup.items[static_cast<size_t>(index)] : app.renderer.font_family();
+    const float        pt = std::clamp(app.renderer.font_pt() + static_cast<float>(steps), kMinFontPt, kMaxFontPt);
+    if (family != app.renderer.font_family() || pt != app.renderer.font_pt()) change_font(app, family, pt);
+    app.popup.note = font_note(app);
+    show_current(app); // the window has another size now
+    invalidate_all(app);
+}
+
+// The wheel over a menu or a message.
+void popup_wheel(App& app, int notches, bool ctrl) {
+    if (app.popup_action == PopupAction::Font && ctrl) return try_font(app, -1, notches);
+    if (app.popup.kind != PopupKind::Menu) return;
+    app.popup.first = app.renderer.popup_layout(app.popup).first - notches;
+    app.popup.first = app.renderer.popup_layout(app.popup).first; // not past an end
+    invalidate_all(app);
+}
+
 // An entry or a button was picked: the popup goes, then its action runs.
 static void choose(App& app, int index) {
     const PopupAction action = app.popup_action;
     if (action == PopupAction::SaveProfile && index == 0 && !check_profile_name(app)) return; // it says why not
     const std::wstring value = app.popup.value;
+    if (action == PopupAction::Font) {
+        try_font(app, index, 0);
+        app.font_family_before = app.renderer.font_family();
+        app.font_pt_before = app.renderer.font_pt();
+    }
     close_popup(app);
     switch (action) {
+    case PopupAction::Font: keep_font(app); break;
     case PopupAction::SaveProfile:
         if (index == 0) save_tab_profile(app, value);
         break;
@@ -324,6 +407,8 @@ void popup_key(App& app, UINT vk, bool ctrl, bool shift, const wchar_t* chars, i
     const int   count = static_cast<int>(p.items.size());
     const auto  move = [&](int to) {
         p.current = (to % count + count) % count;
+        if (p.kind == PopupKind::Menu) show_current(app);
+        if (app.popup_action == PopupAction::Font) try_font(app, p.current, 0);
         invalidate_all(app);
     };
 
@@ -343,12 +428,19 @@ void popup_key(App& app, UINT vk, bool ctrl, bool shift, const wchar_t* chars, i
         case VK_UP: move(p.current < 0 ? count - 1 : p.current - 1); break;
         case VK_HOME: move(0); break;
         case VK_END: move(count - 1); break;
+        case VK_LEFT:
+        case VK_RIGHT:
+            if (app.popup_action == PopupAction::Font) try_font(app, -1, vk == VK_LEFT ? -1 : 1);
+            break;
         case VK_RETURN:
         case VK_SPACE:
             if (p.current >= 0) choose(app, p.current);
             break;
         case VK_ESCAPE:
-            if (window_empty(app))
+            if (app.popup_action == PopupAction::Font) {
+                close_popup(app);
+                if (window_empty(app)) show_profile_menu(app, true);
+            } else if (window_empty(app))
                 DestroyWindow(app.hwnd); // there is nothing to go back to
             else
                 close_popup(app);
@@ -438,6 +530,10 @@ void popup_mouse(App& app, UINT msg, WPARAM, LPARAM lp) {
             app.tracking_client = TrackMouseEvent(&track) != FALSE;
         }
         if (menu) {
+            POINT on_screen = pt;
+            ClientToScreen(app.hwnd, &on_screen);
+            if (on_screen.x == p.pointer.x && on_screen.y == p.pointer.y) break; // the window moved, not the pointer
+            p.pointer = on_screen;
             if (over >= 0 && over != p.current) {
                 p.current = over;
                 invalidate_all(app);

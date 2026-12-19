@@ -7,10 +7,10 @@ void invalidate_all(App& app) {
     InvalidateRect(app.hwnd, nullptr, FALSE);
 }
 
-// In full screen there is no bar. While a name or a search text is typed, the
+// In full screen and in a box there is no bar. While a name or a search text is typed, the
 // box it is typed in shows alone, over the top right corner of the grid.
 static bool sync_bar(App& app) {
-    const bool over = app.fullscreen && app.entry != Entry::None;
+    const bool over = (app.fullscreen || app.box) && app.entry != Entry::None;
     if (over == app.renderer.bar_over()) return false;
     app.renderer.set_bar_over(over);
     return true;
@@ -136,9 +136,9 @@ static SIZE window_size_for(HWND hwnd, int w, int h) {
     return SIZE{rc.right - rc.left, rc.bottom};
 }
 
-// The strip the title bar takes from the grid: none in full screen.
+// The strip the title bar takes from the grid: none in full screen, nor in a box.
 static int bar_inset(const App& app) {
-    return app.fullscreen ? 0 : app.renderer.bar_height();
+    return app.fullscreen || app.box ? 0 : app.renderer.bar_height();
 }
 
 // The grid that fits the client area beside the title bar and the scrollbar.
@@ -206,17 +206,31 @@ void change_font(App& app, const std::wstring& family, float pt) {
     const int rows = cur(app).term.rows();
     if (!app.renderer.set_font(family, pt)) return;
 
-    if (!IsZoomed(app.hwnd) && !app.fullscreen) {
+    if (IsIconic(app.hwnd)) { // the size it comes back with
+        const SIZE      size = window_size_for_grid(app, cols, rows);
+        WINDOWPLACEMENT place{};
+        place.length = sizeof(place);
+        if (!app.fullscreen && GetWindowPlacement(app.hwnd, &place)) {
+            place.rcNormalPosition.right = place.rcNormalPosition.left + size.cx;
+            place.rcNormalPosition.bottom = place.rcNormalPosition.top + size.cy;
+            place.showCmd = SW_SHOWMINNOACTIVE;
+            SetWindowPlacement(app.hwnd, &place);
+        }
+    } else if (!IsZoomed(app.hwnd) && !app.fullscreen) {
         const SIZE size = window_size_for_grid(app, cols, rows);
         SetWindowPos(app.hwnd, nullptr, 0, 0, size.cx, size.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     layout(app);
 }
 
-// Ctrl+Wheel: one point per notch.
+// Ctrl+Wheel: one point per notch. The size goes into the settings.
 void zoom(App& app, int steps) {
     const float pt = std::clamp(app.renderer.font_pt() + static_cast<float>(steps), kMinFontPt, kMaxFontPt);
-    if (pt != app.renderer.font_pt()) change_font(app, app.renderer.font_family(), pt);
+    if (pt == app.renderer.font_pt()) return;
+    change_font(app, app.renderer.font_family(), pt);
+    if (app.box) return; // a small window's size is its own
+    app.font_unsaved = true;
+    SetTimer(app.hwnd, kFontSaveTimer, kFontSaveMs, nullptr); // starts over with every notch
 }
 
 // Alt+Shift+Enter: the window takes the whole screen it is on - no frame, no
@@ -429,6 +443,18 @@ static int frame_thickness(HWND hwnd) {
     return GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
 }
 
+// The part of that border nobody sees: around the window's visible edge there
+// is room to take hold of it. The top has none (see below).
+RECT unseen_frame(HWND hwnd) {
+    RECT window{}, seen{};
+    GetWindowRect(hwnd, &window);
+    if (!IsIconic(hwnd) && SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &seen, sizeof(seen))) &&
+        seen.left > window.left)
+        return RECT{seen.left - window.left, seen.top - window.top, window.right - seen.right, window.bottom - seen.bottom};
+    const LONG t = frame_thickness(hwnd) - 1; // not on the screen yet: all but the line
+    return RECT{t, 0, t, t};
+}
+
 // The client area starts at the window's top edge: no caption, no top border.
 static LRESULT on_nccalcsize(HWND hwnd, WPARAM wp, LPARAM lp) {
     if (!wp) return DefWindowProcW(hwnd, WM_NCCALCSIZE, wp, lp);
@@ -458,6 +484,12 @@ static LRESULT on_nchittest(App& app, WPARAM wp, LPARAM lp) {
     if (hit == HTLEFT && top_edge) return HTTOPLEFT;
     if (hit == HTRIGHT && top_edge) return HTTOPRIGHT;
     if (hit != HTCLIENT) return hit; // the side and bottom borders
+    if (app.box) {
+        // No bar to take hold of: with Alt down all of the window is one. The
+        // key as it is now, since the keyboard may be in another window.
+        if (GetAsyncKeyState(VK_MENU) < 0) return HTCAPTION;
+        return top_edge ? HTTOP : HTCLIENT;
+    }
     if (pt.y >= app.renderer.bar_px()) return HTCLIENT;
     if (top_edge) return HTTOP;
     switch (bar_hit(app, pt.x, pt.y).part) {
@@ -574,12 +606,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             popup_char(*app, static_cast<wchar_t>(wp));
             return 0;
         case WM_MOUSEWHEEL:
+            on_mouse_wheel(*app, wp, lp);
             return 0;
         case WM_NCLBUTTONDOWN: // a menu goes as soon as something else is clicked or the window is left
         case WM_NCLBUTTONDBLCLK:
         case WM_NCRBUTTONDOWN:
         case WM_KILLFOCUS:
-            if (menu) close_popup(*app);
+            if (menu && app->popup_action != PopupAction::Font) close_popup(*app); // a font may be looked at beside another window
             break;
         case WM_MOUSELEAVE:
             popup_pointer_left(*app);
@@ -620,11 +653,32 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case kMsgChildExit:
         if (Session* s = find_session(*app, static_cast<uint64_t>(lp))) {
             drain_pty(*app, *s);
+            if (app->tabs.size() == 1) {
+                app->has_exit = true;
+                app->exit_code = s->pty.exit_code();
+            }
+            if (app->keep) {
+                s->pty.end_output(kMsgOutputEnd);
+                return 0;
+            }
             for (int i = 0; i < static_cast<int>(app->tabs.size()); ++i)
                 if (app->tabs[static_cast<size_t>(i)].get() == s) {
                     close_tab(*app, i);
                     break;
                 }
+        }
+        return 0;
+
+    case kMsgOutputEnd:
+        if (Session* s = find_session(*app, static_cast<uint64_t>(lp))) {
+            drain_pty(*app, *s);
+            s->ended = true;
+            // Under the output, with the mouse back for selecting and no cursor.
+            const std::string note = "\x1b[?1000;1002;1003;1006l\r\n\x1b[0;90m[ended, code " +
+                                     std::to_string(static_cast<int>(s->pty.exit_code())) +
+                                     " - Enter or Esc closes]\x1b[0m\x1b[?25l";
+            s->term.feed(note.data(), note.size());
+            if (s == &cur(*app)) redraw_if_dirty(*app);
         }
         return 0;
 
@@ -647,6 +701,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             invalidate_cursor_row(*app);
         } else if (wp == kConsoleAdoptTimer) {
             adopt_console_windows(*app);
+        } else if (wp == kFontSaveTimer) {
+            keep_font_size(*app);
         } else if (wp == kConsoleChildTimer) {
             track_console_children(*app);
         }
@@ -710,6 +766,12 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_GETMINMAXINFO: { // keep the bar's buttons and a few cells on screen
         auto*      info = reinterpret_cast<MINMAXINFO*>(lp);
+        if (app->box) { // which has no bar: a few cells
+            const SIZE size = window_size_for(hwnd, 10 * app->renderer.cell_width(), app->renderer.cell_height());
+            info->ptMinTrackSize.x = size.cx;
+            info->ptMinTrackSize.y = size.cy;
+            return 0;
+        }
         const SIZE size = window_size_for(hwnd, 5 * app->renderer.button_width() + 16 * app->renderer.cell_width(),
                                           app->renderer.bar_height() + 3 * app->renderer.cell_height());
         info->ptMinTrackSize.x = size.cx;
@@ -826,10 +888,15 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_DESTROY:
         app->perf.write();
+        keep_font_size(*app);
         app->ready = false;
         for (const auto& tab : app->tabs) release_console_window(*tab);
         app->tabs.clear(); // ends every child
-        PostQuitMessage(0);
+        // A box closed before its program has ended has not done its job: the code
+        // a console program gets when its console is closed.
+        PostQuitMessage(app->has_exit ? static_cast<int>(app->exit_code)
+                        : app->box    ? static_cast<int>(STATUS_CONTROL_C_EXIT)
+                                      : 0);
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
