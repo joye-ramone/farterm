@@ -284,7 +284,7 @@ Every key goes to the program in the tab, except these:
 
 | Key | What it does |
 | --- | --- |
-| `Ctrl+Shift+F1` | a list of these keys, and those of the picture view; again, or `Esc`, puts it away |
+| `Ctrl+Shift+F1` | farterm's version and a list of these keys, and those of the picture view; again, or `Esc`, puts it away |
 | `Ctrl+Shift+T` / `Ctrl+Shift+W` | the menu of the "+" (profiles, settings, keys, font) / close tab |
 | `Ctrl+Shift+PgDn` / `Ctrl+Shift+PgUp`, `Ctrl+Shift`+wheel down / up | next / previous tab |
 | `Ctrl+Shift+R` | name the tab (`Enter` keeps the name, `Esc` does not; an empty name gives the tab its own title back) |

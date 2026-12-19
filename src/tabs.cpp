@@ -257,7 +257,7 @@ void show_profile_menu(App& app, bool centred) {
     PopupState menu;
     for (const TabProfile& profile : app.cfg.profiles) menu.items.push_back(profile.name);
     menu.split = static_cast<int>(menu.items.size());
-    menu.items.insert(menu.items.end(), {L"Open settings", L"Reload settings", L"Keys\tCtrl+Shift+F1", L"Font"});
+    menu.items.insert(menu.items.end(), {L"Open settings", L"Reload settings", L"Keys and version\tCtrl+Shift+F1", L"Font"});
     if (!window_empty(app)) menu.items.push_back(L"Save tab as profile"); // last: the numbers of the others stay
     menu.current = app.default_profile;
     menu.centred = centred;

@@ -6,6 +6,7 @@
 // up. Output keeps arriving behind it; what was chosen comes back as an action.
 
 #include "app.h"
+#include "version.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -278,7 +279,7 @@ void close_popup(App& app) {
     invalidate_all(app);
 }
 
-// Every key farterm keeps for itself. Ctrl+Shift+F1 or the menu of "+" shows them,
+// Every key farterm keeps for itself, under its version. Ctrl+Shift+F1 or the menu of "+" shows them,
 // whatever is on the screen; Ctrl+Shift+F1 again, or any key a message takes, puts them away.
 void toggle_keys(App& app) {
     static constexpr struct {
@@ -319,7 +320,7 @@ void toggle_keys(App& app) {
         }
         text += (text.empty() ? L"" : L"\n") + keys;
     }
-    show_message(app, L"Keys", text, {L"OK"}, false, PopupAction::Keys);
+    show_message(app, L"Keys - farterm " FARTERM_VERSION_TEXT, text, {L"OK"}, false, PopupAction::Keys);
 }
 
 // ---- the fonts -------------------------------------------------------------
