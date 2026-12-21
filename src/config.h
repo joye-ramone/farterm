@@ -54,6 +54,7 @@ struct Config {
     std::vector<TabProfile>   profiles;    // [profiles], in file order
     std::vector<std::wstring> open;        // [tabs] open: profiles opened at start; none = the menu of them
     std::wstring              new_tab;     // [tabs] new: the profile a right-click on "+" opens
+    std::wstring              last_tab;    // [tabs] last: the profile last picked in the menu, lit in it
 };
 
 // The file named by %FARTERM_CONFIG%, or else farterm.ini next to the executable.
@@ -73,3 +74,5 @@ bool save_profile(const TabProfile& profile);
 bool save_font(const std::wstring& family, float pt);
 // And for the answer to whether to look for updates.
 bool save_update_check(bool yes);
+// And for the profile last picked in the menu.
+bool save_last_tab(const std::wstring& name);

@@ -564,6 +564,19 @@ $tests['menu: a number picks an entry'] = {
     if ((Get-Ran) -ne 3) { return "the second profile was opened $(Get-Ran) times, expected 3" }
 }
 
+$tests['menu: the profile picked last is lit, in the next window too'] = {
+    $ini = New-Ini 'last.ini' $menuProfiles ''
+    Clear-Ran   # picked in the menu of the empty window, then Enter in that of Ctrl+Shift+T
+    $r = Invoke-Drive 'last1' $ini '{CLIENT:1089:595}{SLEEP:500}{DOWN}{ENTER}{SLEEP:1200}{CTRLSHIFT:84}{SLEEP:300}{ENTER}{SLEEP:1200}'
+    $script:last = $r
+    if ((Get-Ran) -ne 2) { return "in the first window it was opened $(Get-Ran) times, expected 2" }
+    if (-not ((Get-Content $ini) -contains 'last = two')) { return 'the settings file does not keep it: ' + ((Get-Content $ini) -join ' | ') }
+    # The next window lights it at once; a right-click on "+" still opens the default profile, the first one.
+    $r = Invoke-Drive 'last2' $ini '{CLIENT:1089:595}{SLEEP:500}{ENTER}{SLEEP:1200}{RCLICKPLUS}{SLEEP:1200}'
+    $script:last += $r
+    if ((Get-Ran) -ne 3) { return "in the second window it was opened $(Get-Ran) times in all, expected 3" }
+}
+
 $tests['start: an empty window with the menu in it'] = {
     $ini = New-Ini 'start.ini' $menuProfiles ''
     Clear-Ran
@@ -626,7 +639,7 @@ $tests['profile: a tab saved as one'] = {
          $dialog + 'no{ESC}{SLEEP:300}{CTRLSHIFT:84}{SLEEP:300}2{SLEEP:1200}title %cd%{ENTER}{SLEEP:500}'
     $r = Invoke-Drive 'save' "$WorkDir\save.ini" $t
     $script:last = $r
-    $want = "; my settings`r`n[update]`r`ncheck = no`r`n[cursor]`r`nblink = no`r`n[profiles]`r`nc = cmd.exe /k prompt `$G`r`n; a note`r`nmy fonts = cmd.exe /k prompt `$G`r`n`r`n[folders]`r`nmy fonts = C:\Windows\Fonts`r`n`r`n[tabs]`r`nopen = c"
+    $want = "; my settings`r`n[update]`r`ncheck = no`r`n[cursor]`r`nblink = no`r`n[profiles]`r`nc = cmd.exe /k prompt `$G`r`n; a note`r`nmy fonts = cmd.exe /k prompt `$G`r`n`r`n[folders]`r`nmy fonts = C:\Windows\Fonts`r`n`r`n[tabs]`r`nopen = c`r`nlast = my fonts`r`n"
     $now = [IO.File]::ReadAllText("$WorkDir\save.ini")
     if ($now -ne $want) { return "the settings file is now: [$now]" }
     if (-not (Test-Images "$WorkDir\save_s1.png" "$WorkDir\save_s2.png")) { return 'a name that is taken was not refused' }

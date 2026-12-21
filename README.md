@@ -215,10 +215,12 @@ pwsh = pwsh.exe -NoLogo
 new  = cmd
 ```
 
-`new` is the default profile: a right-click on the "+" opens it at once, and it
-is the one lit in the menu, so `Ctrl+Shift+T`, `Enter` opens it too. Left out,
-it is the first one. `open = far, cmd` opens those two at start instead of
-showing the menu.
+`new` is the default profile: a right-click on the "+" opens it at once. Left
+out, it is the first one. The menu lights the profile picked in it last, so
+`Ctrl+Shift+T`, `Enter` opens that one again, in this window and the next:
+farterm keeps it as `last` in `[tabs]`. Before anything was picked the menu
+lights `new`. `open = far, cmd` opens those two at start instead of showing the
+menu.
 
 A profile can have a folder to start in, and `cmd.exe /k` runs a `.cmd` file
 before its first prompt; what it sets stays. The developer prompt of Visual

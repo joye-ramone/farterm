@@ -264,6 +264,7 @@ struct App {
     Environment  environment;   // what Windows gave new programs when it was last looked at
     std::wstring started_with; // the command line farterm was started with, if any
     int          default_profile = 0; // in cfg.profiles: what a right-click on "+" opens
+    int          last_profile = -1;   // in cfg.profiles: the one last picked in the menu, lit in it; -1 = none
     bool         own_profiles = false; // the ini file has profiles; if not, cfg.profiles is the default command
 
     bool  box = false;       // --box: a small window for one program - no bar, no tabs, moved by Alt+drag
@@ -469,9 +470,9 @@ const std::wstring& tab_label(const Session& s);
 void move_tab(App& app, int from, int to);
 void update_icon(App& app);
 void update_progress(App& app);
-void open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir = std::wstring());
+bool open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir = std::wstring());
 bool open_empty_tab(App& app);
-void open_profile(App& app, int index);
+bool open_profile(App& app, int index);
 void choose_profile_menu(App& app, int index);
 void show_profile_menu(App& app, bool centred);
 void switch_tab(App& app, int index);

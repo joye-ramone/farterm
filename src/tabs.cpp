@@ -64,6 +64,7 @@ void set_profiles(App& app) {
     std::wstring command = app.started_with.empty() ? cfg.command : app.started_with;
     app.own_profiles = !cfg.profiles.empty();
     app.default_profile = 0;
+    app.last_profile = -1;
     if (!app.own_profiles) {
         if (command.empty()) {
             wchar_t     comspec[MAX_PATH];
@@ -75,8 +76,11 @@ void set_profiles(App& app) {
         name.erase(0, name.find_last_of(L"\\/") + 1); // npos + 1 is 0
         name.resize(std::min(name.size(), name.find_last_of(L'.')));
         cfg.profiles.push_back(TabProfile{std::move(name), std::move(command), {}});
-    } else if (const TabProfile* profile = find_profile(cfg, cfg.new_tab)) {
-        app.default_profile = static_cast<int>(profile - cfg.profiles.data());
+    } else {
+        if (const TabProfile* profile = find_profile(cfg, cfg.new_tab))
+            app.default_profile = static_cast<int>(profile - cfg.profiles.data());
+        if (const TabProfile* profile = find_profile(cfg, cfg.last_tab))
+            app.last_profile = static_cast<int>(profile - cfg.profiles.data());
     }
 }
 
@@ -178,7 +182,7 @@ static std::string new_code() {
 }
 
 // `command` is as written in the settings: it may have %VARIABLES% in it.
-void open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir) {
+bool open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir) {
     if (app.ready && !app.environment.empty()) { // PATH may have changed since the tab before
         Environment now = system_environment();
         follow_environment(app.environment, now);
@@ -201,7 +205,7 @@ void open_tab(App& app, const std::wstring& command, const std::wstring& name, c
         !s->pty.start(line.c_str(), dir.c_str(), cols, rows, app.hwnd, kMsgPtyData, kMsgChildExit,
                       static_cast<LPARAM>(s->id))) {
         show_start_error(app, line);
-        return;
+        return false;
     }
 
     load_icons(*s, line);
@@ -216,12 +220,13 @@ void open_tab(App& app, const std::wstring& command, const std::wstring& name, c
     app.tabs.push_back(std::move(s));
     app.active = static_cast<int>(app.tabs.size()) - 1;
     SetTimer(app.hwnd, kConsoleAdoptTimer, 250, nullptr); // its console window is taken in once it is there
-    if (!app.ready) return; // the first tab: wWinMain finishes the setup
+    if (!app.ready) return true; // the first tab: wWinMain finishes the setup
     if (app.focused) cur(app).term.focus(true);
     layout(app);
     update_title(app);
     update_icon(app);
     update_progress(app);
+    return true;
 }
 
 // A tab with no program in it, for a window in which nothing has been opened
@@ -240,26 +245,35 @@ bool open_empty_tab(App& app) {
     return true;
 }
 
-void open_profile(App& app, int index) {
-    if (index < 0 || static_cast<size_t>(index) >= app.cfg.profiles.size()) return;
+bool open_profile(App& app, int index) {
+    if (index < 0 || static_cast<size_t>(index) >= app.cfg.profiles.size()) return false;
     const TabProfile profile = app.cfg.profiles[static_cast<size_t>(index)];
     if (!profile.dir.empty() && !is_folder(profile.dir)) {
         show_start_error(app, profile.command + L"\nNo such folder: " + profile.dir);
-        return;
+        return false;
     }
-    open_tab(app, profile.command, profile.name, profile.dir.empty() ? new_tab_dir(app) : profile.dir);
+    return open_tab(app, profile.command, profile.name, profile.dir.empty() ? new_tab_dir(app) : profile.dir);
+}
+
+// A profile picked in the menu, and started: it is the one lit in the menu from
+// now on, in this window and in the next, as the settings file keeps it.
+static void remember_profile(App& app, int index) {
+    if (!app.own_profiles || index == app.last_profile) return;
+    app.last_profile = index;
+    app.cfg.last_tab = app.cfg.profiles[static_cast<size_t>(index)].name;
+    save_last_tab(app.cfg.last_tab); // without a file it is kept until farterm ends
 }
 
 // The menu of "+" and Ctrl+Shift+T: the profiles, and what else there is to do
 // with farterm itself. It hangs from the "+" that was clicked, or is in the
-// middle of the window. Enter at once opens the default profile.
+// middle of the window. The profile picked last is lit, or else the default one.
 void show_profile_menu(App& app, bool centred) {
     PopupState menu;
     for (const TabProfile& profile : app.cfg.profiles) menu.items.push_back(profile.name);
     menu.split = static_cast<int>(menu.items.size());
     menu.items.insert(menu.items.end(), {L"Open settings", L"Reload settings", L"Keys and version\tCtrl+Shift+F1", L"Font", L"Check for updates"});
     if (!window_empty(app)) menu.items.push_back(L"Save tab as profile"); // last: the numbers of the others stay
-    menu.current = app.default_profile;
+    menu.current = app.last_profile >= 0 ? app.last_profile : app.default_profile;
     menu.centred = centred;
     menu.x = bar_layout(app).new_x;
     menu.y = app.renderer.bar_px();
@@ -275,7 +289,9 @@ void choose_profile_menu(App& app, int index) {
     case 3: show_font_menu(app); break;
     case 4: check_for_updates(app); break;
     case 5: ask_profile_name(app); break;
-    default: open_profile(app, index); break;
+    default:
+        if (open_profile(app, index)) remember_profile(app, index);
+        break;
     }
 }
 
