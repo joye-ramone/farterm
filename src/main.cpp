@@ -183,7 +183,7 @@ static bool open_first_tabs(App& app, const Arguments& args) {
     // A box holds one program: the first thing named, or else the default profile.
     for (const std::wstring& name : args.profiles)
         if (!(app.box && !app.tabs.empty()) && !open(name)) missing += (missing.empty() ? L"" : L"\n") + name;
-    if (!args.command.empty() && !(app.box && !args.profiles.empty())) open_tab(app, args.command, std::wstring());
+    if (!args.command.empty() && !(app.box && !args.profiles.empty())) open_tab(app, args.command, std::wstring(), std::wstring(), app.cfg.env);
 
     if (app.box && args.profiles.empty() && args.command.empty()) {
         open_profile(app, app.default_profile);
@@ -191,7 +191,8 @@ static bool open_first_tabs(App& app, const Arguments& args) {
         for (const std::wstring& name : app.cfg.open) open(name);
         // Nothing to choose from, or the file says what to run: no menu.
         if (app.cfg.open.empty() && (!app.own_profiles || !app.cfg.command.empty()))
-            open_tab(app, app.own_profiles ? app.cfg.command : app.cfg.profiles[0].command, std::wstring());
+            open_tab(app, app.own_profiles ? app.cfg.command : app.cfg.profiles[0].command, std::wstring(), std::wstring(),
+                     app.cfg.env);
     }
     if (!missing.empty() && app.popup.kind == PopupKind::None) {
         std::wstring names;

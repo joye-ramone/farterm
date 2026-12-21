@@ -139,6 +139,7 @@ if(FARTERM_BUILD_TESTS)
         src/terminal.cpp
         src/dds.cpp
         src/environment.cpp
+        src/config.cpp
     )
     target_include_directories(farterm_tests PRIVATE src)
     target_compile_definitions(farterm_tests PRIVATE

@@ -630,6 +630,26 @@ $tests['profile: its folder, and a .cmd file run in it'] = {
     if (-not (Test-Images "$WorkDir\folder_s1.png" "$WorkDir\folder_s2.png")) { return 'no message about the folder that is not there' }
 }
 
+$tests['profile: its environment variables'] = {
+    # [env] is for every tab, [env e] for that profile only; farterm's own environment, and so the other tab's, stays as it was.
+    $dir = "$WorkDir\envdir"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Remove-Item "$WorkDir\env-e.txt", "$WorkDir\env-c.txt" -ErrorAction SilentlyContinue
+    $profiles = @("e = cmd.exe /c set FT_>""$WorkDir\env-e.txt""& path>>""$WorkDir\env-e.txt""& echo %FT_B%>>""$WorkDir\env-e.txt""& cd>>""$WorkDir\env-e.txt""",
+                  "c = cmd.exe /c set FT_>""$WorkDir\env-c.txt""")
+    $more = "[env]`r`nFT_ALL = all`r`n[env e]`r`nFT_A = one`r`nFT_B = %FT_A%-two`r`nFT_GONE =`r`nFT_DIR = $dir`r`nPATH = C:\ft-env-test;%PATH%`r`n[folders]`r`ne = %FT_DIR%"
+    $ini = New-Ini 'env.ini' $profiles 'e, c' $more
+    $env:FT_GONE = 'there'; $env:FT_KEEP = 'kept'
+    try { $r = Invoke-Drive 'env' $ini '{SLEEP:1500}' } finally { $env:FT_GONE = $null; $env:FT_KEEP = $null }
+    $script:last = $r
+    $e = @(Get-Content "$WorkDir\env-e.txt" -ErrorAction SilentlyContinue)
+    $c = @(Get-Content "$WorkDir\env-c.txt" -ErrorAction SilentlyContinue)
+    $want = @('FT_A=one', 'FT_ALL=all', 'FT_B=one-two', "FT_DIR=$dir", 'FT_KEEP=kept')
+    if ((($e | Select-Object -First 5) -join '|') -ne ($want -join '|') -or $e[5] -notlike 'PATH=C:\ft-env-test;*' -or $e[6] -ne 'one-two' -or $e[7] -ne $dir) {
+        return 'the tab of the profile has: ' + ($e -join ' | ') }
+    if (($c -join '|') -ne 'FT_ALL=all|FT_GONE=there|FT_KEEP=kept') { return 'the other tab has: ' + ($c -join ' | ') }
+}
+
 $tests['profile: a tab saved as one'] = {
     # The folder is the one the program in the tab said it is in. Comments stay, and so does the rest of the file.
     $before = "; my settings`r`n[update]`r`ncheck = no`r`n[cursor]`r`nblink = no`r`n[profiles]`r`nc = cmd.exe /k prompt `$G`r`n; a note`r`n`r`n[tabs]`r`nopen = c"

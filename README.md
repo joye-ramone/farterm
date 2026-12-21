@@ -242,6 +242,26 @@ in the one the active tab's program is in, if that is known. Far opens the folde
 its panels had last, wherever it is started; a folder on its command
 line changes that (`"...\Far.exe" C:\work`).
 
+Environment variables can be set for the tabs of one profile, in a section
+`[env name]`, and for every tab in `[env]`:
+
+```ini
+[env]
+LANG = en_US.UTF-8
+
+[env vs]
+PATH = C:\tools;%PATH%
+VSCMD_SKIP_SENDTELEMETRY = 1
+TEMP =
+```
+
+They are made in order, `[env]` first: `%PATH%` is the `PATH` as it is by then,
+and a line may use a variable set on a line before it. An empty value takes the
+variable away. The profile's command line and folder see them too
+(`TOOLS = C:\tools` and then `%TOOLS%\app.exe`). Only the tabs they are for get
+them: other tabs, and farterm itself, keep the environment they had. A change in
+the file reaches new tabs once the settings are reloaded.
+
 A new tab has the environment variables as they are in Windows now: the folder a
 new program added to `PATH` is there without starting farterm again. Open tabs
 keep what they have, and so does a variable that farterm itself was started with
@@ -671,7 +691,7 @@ make farterm call on a server of the sender's choosing.
 | `src/overlay.cpp` | The picture over the cells: when it shows and where it is cut away. `src/zoom.h`: where it lies when looked at closer. `src/upright.h`: a photo turned the right way up. |
 | `src/conwin.cpp` | The window programs get from `GetConsoleWindow()`, made a part of farterm's window. |
 | `src/conpty.*` | One child process on a pseudoconsole. A reader thread queues output for the UI thread; a writer thread sends input, so the UI thread never waits on a pipe. |
-| `src/environment.*` | The environment variables of new tabs, kept up to date. |
+| `src/environment.*` | The environment variables of new tabs, kept up to date, and the one a tab with `[env]` changes gets. |
 | `src/paste.h` | Pasted text: its lines, the preview in the question, what a program gets as one block. |
 | `src/terminal.*` | Screen state (libvterm), farterm's own compact history, re-wrap on resize, search, the `OSC` extensions. |
 | `src/renderer.*` | Direct2D drawing: fonts, the cell grid, the scrollbar, the picture. |

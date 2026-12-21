@@ -9,6 +9,7 @@
 //   farterm_tests --dds-list <file> [box]
 //                            decode the DDS files listed in <file> (dds_tests.cpp)
 
+#include "config.h"
 #include "environment.h"
 #include "paste.h"
 #include "terminal.h"
@@ -1363,6 +1364,54 @@ void test_environment() {
     CHECK(real == system_environment());
 }
 
+// A tab's own environment: the changes of [env] sections, made in a copy of farterm's.
+void test_tab_environment() {
+    const Environment base = {{L"=C:", L"C:\\work"}, {L"Path", L"C:\\a;C:\\b"}, {L"TEMP", L"C:\\t"}, {L"KEEP", L"k"}};
+    CHECK_EQ(expand_in(base, L"%PATH%;%keep%"), std::wstring(L"C:\\a;C:\\b;k"));
+    CHECK_EQ(expand_in(base, L"100% %NONE% %KEEP%%"), std::wstring(L"100% %NONE% k%")); // what is no variable stays
+    CHECK_EQ(expand_in(base, L"%NONE%KEEP%"), std::wstring(L"%NONEk")); // the second % may begin a name, as in Windows
+    CHECK_EQ(expand_in(base, L"%%"), std::wstring(L"%%"));
+
+    Environment env = base;
+    change_environment(env, {{L"PATH", L"D:\\tools;%PATH%"}, {L"NEW", L"[%path%]"}, {L"temp", L""}, {L"NONE", L""},
+                             {L"Keep", L"%KEEP%2"}});
+    const Environment want = {{L"=C:", L"C:\\work"}, {L"Path", L"D:\\tools;C:\\a;C:\\b"}, {L"KEEP", L"k2"},
+                              {L"NEW", L"[D:\\tools;C:\\a;C:\\b]"}};
+    CHECK(env == want);
+    static const wchar_t kBlock[] = L"=C:=C:\\work\0KEEP=k2\0NEW=[D:\\tools;C:\\a;C:\\b]\0Path=D:\\tools;C:\\a;C:\\b\0"; // and its own zero
+    CHECK(environment_block(env) == std::wstring(kBlock, sizeof(kBlock) / sizeof(kBlock[0])));
+    CHECK(environment_block({}) == std::wstring(L"\0\0", 2));
+
+    SetEnvironmentVariableW(L"FT_OWN_ENV", L"here"); // farterm's own, as a tab would start from it
+    bool found = false;
+    for (const auto& [name, value] : own_environment()) found = found || (name == L"FT_OWN_ENV" && value == L"here");
+    CHECK(found);
+    SetEnvironmentVariableW(L"FT_OWN_ENV", nullptr);
+}
+
+// [env] and [env name] in the settings file: in file order, also before the profile.
+void test_env_settings() {
+    wchar_t dir[MAX_PATH];
+    GetTempPathW(MAX_PATH, dir);
+    const std::wstring path = std::wstring(dir) + L"farterm-env-test.ini";
+    const char         text[] = "[env far]\r\nA = 1\r\n[env]\r\nALL = x\r\n[profiles]\r\nFar = far.exe\r\nmy shell = cmd.exe\r\n"
+                                "[ENV  My Shell ]\r\nB = %A%\r\nGONE =\r\n[env far]\r\nA = 2\r\n= no name\r\n[env nobody]\r\nC = 3\r\n";
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    DWORD        written = 0;
+    WriteFile(file, text, sizeof(text) - 1, &written, nullptr);
+    CloseHandle(file);
+    SetEnvironmentVariableW(L"FARTERM_CONFIG", path.c_str());
+    Config cfg;
+    CHECK(load_config(cfg));
+    SetEnvironmentVariableW(L"FARTERM_CONFIG", nullptr);
+    DeleteFileW(path.c_str());
+    CHECK(cfg.env == Environment({{L"ALL", L"x"}}));
+    CHECK_EQ(cfg.profiles.size(), size_t(2));
+    if (cfg.profiles.size() != 2) return;
+    CHECK(cfg.profiles[0].env == Environment({{L"A", L"1"}, {L"A", L"2"}}));
+    CHECK(cfg.profiles[1].env == Environment({{L"B", L"%A%"}, {L"GONE", L""}}));
+}
+
 const TestCase kTests[] = {
     {"new options", test_new_options},
     {"text and colours", test_text_and_colours},
@@ -1393,6 +1442,8 @@ const TestCase kTests[] = {
     {"paste: one block", test_takes_blocks},
     {"paste: the text", test_paste_text},
     {"environment", test_environment},
+    {"environment of a tab", test_tab_environment},
+    {"environment in the settings", test_env_settings},
     {"mouse reports", test_mouse_reports},
     {"focus reports", test_focus_reports},
     {"damage", test_damage},

@@ -22,8 +22,9 @@ public:
     ConPty& operator=(const ConPty&) = delete;
 
     // `dir` is the folder the program starts in; null or empty means farterm's own.
+    // `env` is its environment, as environment_block() makes it; null means farterm's own.
     bool start(const wchar_t* cmdline, const wchar_t* dir, int cols, int rows, HWND hwnd, UINT data_msg, UINT exit_msg,
-               LPARAM tag);
+               LPARAM tag, const wchar_t* env = nullptr);
     // Queues bytes for the child; never blocks.
     void write(const char* data, size_t len);
     void resize(int cols, int rows);

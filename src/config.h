@@ -1,15 +1,18 @@
 #pragma once
 
+#include "environment.h"
 #include "terminal.h"
 
 #include <string>
 #include <vector>
 
-// A kind of tab: a name, the command line it runs and the folder it starts in.
+// A kind of tab: a name, the command line it runs, the folder it starts in and
+// the environment variables it changes.
 struct TabProfile {
     std::wstring name;
     std::wstring command;
     std::wstring dir; // [folders]; empty = the folder the active tab is in
+    Environment  env; // [env name], in file order: a value, or an empty one that takes the variable away
 };
 
 // How the cursor looks where the program in the tab has not asked for a bar or
@@ -51,6 +54,7 @@ struct Config {
     int             far_view_pause = 200;  // [far] view_pause: in an archive, how long the keys rest before the picture is taken out, ms
     UpdateCheck     update_check = UpdateCheck::Ask; // [update] check
 
+    Environment               env;         // [env]: what every tab changes, before its profile's own
     std::vector<TabProfile>   profiles;    // [profiles], in file order
     std::vector<std::wstring> open;        // [tabs] open: profiles opened at start; none = the menu of them
     std::wstring              new_tab;     // [tabs] new: the profile a right-click on "+" opens

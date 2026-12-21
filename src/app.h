@@ -470,7 +470,8 @@ const std::wstring& tab_label(const Session& s);
 void move_tab(App& app, int from, int to);
 void update_icon(App& app);
 void update_progress(App& app);
-bool open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir = std::wstring());
+bool open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir = std::wstring(),
+              const Environment& changes = Environment());
 bool open_empty_tab(App& app);
 bool open_profile(App& app, int index);
 void choose_profile_menu(App& app, int index);

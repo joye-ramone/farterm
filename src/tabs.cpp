@@ -181,14 +181,29 @@ static std::string new_code() {
     return text;
 }
 
-// `command` is as written in the settings: it may have %VARIABLES% in it.
-bool open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir) {
+// `command` and `dir` are as written in the settings: they may have %VARIABLES%
+// in them. `changes` are those of the tab's environment ([env] in the settings);
+// without any it gets farterm's own.
+bool open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir,
+              const Environment& changes) {
     if (app.ready && !app.environment.empty()) { // PATH may have changed since the tab before
         Environment now = system_environment();
         follow_environment(app.environment, now);
         if (!now.empty()) app.environment = std::move(now);
     }
-    const std::wstring line = expand_variables(command);
+    // The tab's own environment is made from farterm's, which does not change:
+    // the other tabs, and farterm itself, never see what it sets.
+    Environment env;
+    if (!changes.empty()) {
+        env = own_environment();
+        change_environment(env, changes);
+    }
+    const std::wstring line = changes.empty() ? expand_variables(command) : expand_in(env, command);
+    const std::wstring folder = changes.empty() ? dir : expand_in(env, dir);
+    if (!folder.empty() && !is_folder(folder)) {
+        show_start_error(app, line + L"\nNo such folder: " + folder);
+        return false;
+    }
 
     int cols, rows;
     grid_size(app, cols, rows);
@@ -197,13 +212,19 @@ bool open_tab(App& app, const std::wstring& command, const std::wstring& name, c
     s->id = app.next_session_id++;
     s->name = name;
     s->command = command;
-    s->dir = dir;
-    const std::string code = new_code();
+    s->dir = folder;
+    const std::string  code = new_code();
+    const std::wstring wide_code(code.begin(), code.end());
     s->term.set_code(code);
-    SetEnvironmentVariableW(L"FARTERM_TAB", std::wstring(code.begin(), code.end()).c_str()); // for this tab's programs
+    SetEnvironmentVariableW(L"FARTERM_TAB", wide_code.c_str()); // for this tab's programs
+    std::wstring block;
+    if (!changes.empty()) {
+        change_environment(env, {{L"FARTERM_TAB", wide_code}});
+        block = environment_block(std::move(env));
+    }
     if (!s->term.init(cols, rows, app.cfg.term, pty_write, s.get()) ||
-        !s->pty.start(line.c_str(), dir.c_str(), cols, rows, app.hwnd, kMsgPtyData, kMsgChildExit,
-                      static_cast<LPARAM>(s->id))) {
+        !s->pty.start(line.c_str(), folder.c_str(), cols, rows, app.hwnd, kMsgPtyData, kMsgChildExit,
+                      static_cast<LPARAM>(s->id), block.empty() ? nullptr : block.c_str())) {
         show_start_error(app, line);
         return false;
     }
@@ -248,11 +269,9 @@ bool open_empty_tab(App& app) {
 bool open_profile(App& app, int index) {
     if (index < 0 || static_cast<size_t>(index) >= app.cfg.profiles.size()) return false;
     const TabProfile profile = app.cfg.profiles[static_cast<size_t>(index)];
-    if (!profile.dir.empty() && !is_folder(profile.dir)) {
-        show_start_error(app, profile.command + L"\nNo such folder: " + profile.dir);
-        return false;
-    }
-    return open_tab(app, profile.command, profile.name, profile.dir.empty() ? new_tab_dir(app) : profile.dir);
+    Environment      changes = app.cfg.env; // [env] first, then [env name]
+    changes.insert(changes.end(), profile.env.begin(), profile.env.end());
+    return open_tab(app, profile.command, profile.name, profile.dir.empty() ? new_tab_dir(app) : profile.dir, changes);
 }
 
 // A profile picked in the menu, and started: it is the one lit in the menu from

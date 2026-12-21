@@ -27,6 +27,7 @@ namespace {
 
 constexpr DWORD  kMaxConfigBytes = 256 * 1024;
 constexpr size_t kMaxProfiles = 32;
+constexpr size_t kMaxVariables = 256; // in one [env] section
 
 // The whole file. An editor may have it open.
 bool read_bytes(const std::wstring& path, std::string& bytes) {
@@ -252,6 +253,7 @@ bool load_config(Config& cfg) {
     if (!read_text(config_path(), text)) return false;
 
     std::vector<std::pair<std::wstring, std::wstring>> folders; // the profiles they are for may come later
+    std::vector<std::pair<std::wstring, Environment>>  variables; // [env name]: the same
     std::wstring                                       section;
     for (size_t pos = 0; pos < text.size();) {
         size_t eol = text.find(L'\n', pos);
@@ -268,14 +270,26 @@ bool load_config(Config& cfg) {
         const size_t eq = line.find(L'=');
         if (eq == std::wstring::npos) continue;
         const std::wstring name = trim(line.substr(0, eq));
-        if (section == L"folders")
+        if (section == L"folders") {
             folders.emplace_back(lower(name), folder(trim(line.substr(eq + 1))));
-        else
+        } else if (section == L"env" || section.compare(0, 4, L"env ") == 0 || section.compare(0, 4, L"env\t") == 0) {
+            if (name.empty()) continue;
+            const std::wstring profile = trim(section.substr(3)); // empty: [env], for every tab
+            if (variables.empty() || variables.back().first != profile) variables.emplace_back(profile, Environment());
+            Environment& env = variables.back().second;
+            if (env.size() < kMaxVariables) env.emplace_back(name, trim(line.substr(eq + 1)));
+        } else
             apply(cfg, section, name, lower(name), trim(line.substr(eq + 1)));
     }
     for (const auto& [name, dir] : folders)
         for (TabProfile& profile : cfg.profiles)
             if (lower(profile.name) == name) profile.dir = dir;
+    for (const auto& [name, env] : variables) { // a section may be there more than once: each adds to it
+        Environment* to = name.empty() ? &cfg.env : nullptr;
+        for (TabProfile& profile : cfg.profiles)
+            if (!to && lower(profile.name) == name) to = &profile.env;
+        for (size_t i = 0; to && i < env.size() && to->size() < kMaxVariables; ++i) to->push_back(env[i]);
+    }
     return true;
 }
 
