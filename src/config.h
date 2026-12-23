@@ -12,7 +12,7 @@ struct TabProfile {
     std::wstring name;
     std::wstring command;
     std::wstring dir; // [folders]; empty = the folder the active tab is in
-    Environment  env; // [env name], in file order: a value, or an empty one that takes the variable away
+    Environment  env{}; // [env name], in file order: a value, or an empty one that takes the variable away
 };
 
 // How the cursor looks where the program in the tab has not asked for a bar or
