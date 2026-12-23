@@ -36,7 +36,7 @@ Renderer::BarLayout Renderer::bar_layout(int count, int first, bool find) const 
     // and two arrows move through the rest.
     int       room = right - 2 * bw - l.side;
     const int min_w = 12 * cell_w_;
-    const int max_w = 26 * cell_w_;
+    const int max_w = 48 * cell_w_; // a folder's path fits; many tabs share the room
     if (count <= 0) {
         l.tab_w = max_w; // no tab: the "+" comes first
     } else if (count * min_w <= room) {
