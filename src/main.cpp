@@ -339,6 +339,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     layout(app);
     update_title(app);
     update_icon(app);
+    update_previews(app);
     if (!app.box) {
         app.environment = system_environment(); // what it changes to is looked at with every new tab
         start_updates(app);

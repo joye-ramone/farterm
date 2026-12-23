@@ -45,13 +45,18 @@ Renderer::BarLayout bar_layout(App& app) {
     return app.renderer.bar_layout(tabs_in_bar(app), app.tab_first, app.entry == Entry::Find);
 }
 
-// When the tabs do not all fit: keeps the active one among those shown.
-void show_active_tab(App& app) {
+// The first tab shown when they do not all fit, with tab `index` among those shown.
+static int first_with(App& app, int index) {
     const Renderer::BarLayout l = bar_layout(app);
     int first = l.first;
-    if (app.active < first) first = app.active;
-    if (app.active >= first + l.shown) first = app.active - l.shown + 1;
-    app.tab_first = std::max(0, first);
+    if (index < first) first = index;
+    if (index >= first + l.shown) first = index - l.shown + 1;
+    return std::max(0, first);
+}
+
+// Keeps the active tab among those shown.
+void show_active_tab(App& app) {
+    app.tab_first = first_with(app, app.active);
 }
 
 // History that can be scrolled to: none on the alternate screen.
@@ -211,6 +216,7 @@ void layout(App& app) {
     bool all = false;
     cur(app).term.take_damage(app.damage, all); // everything is redrawn anyway
     invalidate_all(app);
+    stale_previews(app);
 }
 
 // Another font or size. A normal window grows or shrinks around the same grid,
@@ -307,15 +313,20 @@ static void drain_pty(App& app, Session& s) {
     while (s.term.take_image_command(cmd)) apply_image_command(app, s, cmd);
     if (s.term.take_title_changed()) {
         if (active) update_title(app);
+        name_preview(s);
         invalidate_bar(app); // the bar shows every tab's title
+        stale_previews(app);
     }
     if (s.term.take_report_changed()) {
         invalidate_bar(app); // ...and every tab's progress
         update_progress(app);
+        stale_previews(app);
     }
     if (active) {
         update_far_mark(app);
         redraw_if_dirty(app); // a background tab is drawn in full when it comes forward
+    } else {
+        stale_previews(app, &s);
     }
     // Its program has something to show. The window comes to the front if
     // Windows lets it; whoever sent the program there has usually seen to that.
@@ -325,6 +336,42 @@ static void drain_pty(App& app, Session& s) {
         if (IsIconic(app.hwnd)) ShowWindow(app.hwnd, SW_RESTORE);
         SetForegroundWindow(app.hwnd);
     }
+}
+
+// What a frame shows of a tab, whether that is the window or a picture of the tab.
+static void tab_frame(App& app, Session& s, FrameInfo& frame, OverlayView& view) {
+    frame.focused = app.focused;
+    frame.dim = app.cfg.dim;
+    frame.cursor_look = app.cfg.cursor_look;
+    frame.cursor_colored = app.cfg.cursor_colored;
+    frame.cursor_color = app.cfg.cursor_color;
+    frame.overlay = overlay_view(s, view, app.cfg.term.palette) ? &view : nullptr;
+    frame.history = shown_history(s);
+    frame.scroll_offset = s.term.scroll_offset();
+
+    app.titles.clear();
+    if (!window_empty(app))
+        for (const auto& tab : app.tabs) app.titles.push_back(tab_label(*tab));
+    frame.bar.tabs = &app.titles;
+    app.progress.clear();
+    for (const auto& tab : app.tabs)
+        app.progress.push_back(TabProgress{static_cast<uint8_t>(tab->term.progress_state()),
+                                           static_cast<uint8_t>(tab->term.progress_percent())});
+    frame.bar.progress = &app.progress;
+    frame.bar.maximized = app.fullscreen || IsZoomed(app.hwnd) != FALSE;
+}
+
+// The window's client area as it would be with that tab in front, for the
+// taskbar's previews; the caller deletes it. Null if it cannot be drawn.
+HBITMAP tab_picture(App& app, int index) {
+    Session&    s = *app.tabs[static_cast<size_t>(index)];
+    FrameInfo   frame;
+    OverlayView view;
+    tab_frame(app, s, frame, view);
+    if (app.renderer.bar_over()) frame.bar.tabs = nullptr; // only the box something is typed in, for the active tab
+    frame.bar.active = index;
+    frame.bar.first = first_with(app, index);
+    return app.renderer.picture(s.term, frame);
 }
 
 // The update region says what to draw: the row bands invalidated by
@@ -377,13 +424,8 @@ static void on_paint(App& app) {
 
     FrameInfo   frame;
     OverlayView view;
-    frame.focused = app.focused;
-    frame.dim = app.cfg.dim;
+    tab_frame(app, s, frame, view);
     frame.cursor_on = !app.focused || app.blink_on;
-    frame.cursor_look = app.cfg.cursor_look;
-    frame.cursor_colored = app.cfg.cursor_colored;
-    frame.cursor_color = app.cfg.cursor_color;
-    frame.overlay = overlay_view(s, view, app.cfg.term.palette) ? &view : nullptr;
     frame.only_rows = everything ? nullptr : app.paint_rows.data();
     if (app.sel.active) {
         frame.selection = true;
@@ -396,24 +438,11 @@ static void on_paint(App& app) {
         frame.match_col0 = app.match_col0;
         frame.match_col1 = app.match_col1;
     }
-    frame.history = shown_history(s);
-    frame.scroll_offset = s.term.scroll_offset();
     frame.scroll_hot = app.scroll_hot || app.scroll_drag;
-
-    app.titles.clear();
-    if (!window_empty(app))
-        for (const auto& tab : app.tabs) app.titles.push_back(tab_label(*tab));
-    frame.bar.tabs = &app.titles;
-    app.progress.clear();
-    for (const auto& tab : app.tabs)
-        app.progress.push_back(TabProgress{static_cast<uint8_t>(tab->term.progress_state()),
-                                           static_cast<uint8_t>(tab->term.progress_percent())});
-    frame.bar.progress = &app.progress;
     frame.bar.active = app.active;
     frame.bar.first = app.tab_first;
     frame.bar.hot = app.hot;
     frame.bar.pressed = app.down.part != BarPart::None && app.down == app.hot;
-    frame.bar.maximized = app.fullscreen || IsZoomed(app.hwnd) != FALSE;
     if (app.entry == Entry::Rename) {
         for (int i = 0; i < static_cast<int>(app.tabs.size()); ++i)
             if (app.tabs[static_cast<size_t>(i)]->id == app.rename_id) frame.bar.edit_tab = i;
@@ -589,6 +618,7 @@ static void set_focused(App& app, bool focused) {
     invalidate_bar(app); // ...the bar is gray
     update_border(app);  // ...and so is the line around the window
     if (app.cfg.dim > 0) invalidate_all(app); // ...and everything under the bar is darker
+    stale_previews(app);
     redraw_if_dirty(app);
 }
 
@@ -662,6 +692,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         app->taskbar.Reset();
         update_icon(*app);
         update_progress(*app);
+        update_previews(*app, true);
         return 0;
     }
 
@@ -716,6 +747,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case kMsgImageDecoded:
         on_image_decoded(*app, std::unique_ptr<DecodedImage>(reinterpret_cast<DecodedImage*>(lp)));
+        stale_previews(*app);
         return 0;
 
     case kMsgKeepKeyboard: // the focus left a moment ago: for good, or did it come straight back?
@@ -743,6 +775,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             track_console_children(*app);
         } else if (wp == kUpdateTimer) {
             on_update_timer(*app);
+        } else if (wp == kPreviewTimer) {
+            on_preview_timer(*app);
         }
         return 0;
 
@@ -931,7 +965,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         app->ready = false;
         app->updater.reset(); // waits for files that are being renamed at this moment, not for the network
         RemovePropW(hwnd, L"farterm.far");
-        for (const auto& tab : app->tabs) release_console_window(*tab);
+        for (const auto& tab : app->tabs) {
+            release_console_window(*tab);
+            remove_preview(*app, *tab);
+        }
         for (auto& tab : app->tabs) end_session(*app, std::move(tab)); // ends every child
         app->tabs.clear();
         // A box closed before its program has ended has not done its job: the code

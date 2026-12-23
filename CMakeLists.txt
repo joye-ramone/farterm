@@ -86,6 +86,7 @@ add_executable(farterm WIN32
     src/main.cpp
     src/window.cpp
     src/tabs.cpp
+    src/previews.cpp
     src/input.cpp
     src/entry.cpp
     src/overlay.cpp

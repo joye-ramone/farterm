@@ -177,6 +177,8 @@ void apply(Config& cfg, const std::wstring& section, const std::wstring& name, c
             cfg.last_tab = value;
         } else if (key == L"confirm_close") {
             parse_bool(value, cfg.confirm_close);
+        } else if (key == L"previews") {
+            parse_bool(value, cfg.previews);
         } else if (key == L"open") {
             cfg.open.clear();
             for (size_t pos = 0; pos <= value.size();) {

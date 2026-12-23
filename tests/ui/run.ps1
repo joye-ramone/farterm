@@ -380,6 +380,29 @@ $tests['tabs: a name goes before the title'] = {
     }
 }
 
+# The taskbar's previews: one for every tab as long as there are several, with a picture of a tab that is not in front.
+# A click on one is not tested here: it brings the window forward, and with it the keyboard ({PREVIEWCLICK} in drive.ps1).
+$tests['tabs: each has a preview on the taskbar'] = {
+    $ini = New-Ini 'preview.ini' @("one = cmd.exe /k title AAA& type `"$WorkDir\rgb.txt`"", 'two = cmd.exe /k title BBB') 'one, two'
+    $t = '{CLIENT:1089:595}{SLEEP:800}{CTRLSHIFT:34}{SLEEP:400}{PREVIEWS:1}{PREVIEWSHOT:1:0}{SHOT:1}{PREVIEWCLOSE:1}{SLEEP:500}{PREVIEWS:2}{SHOT:2}'
+    $r = Invoke-Drive 'preview' $ini $t
+    $script:last = $r
+    $list = @($r | Where-Object { $_ -match '^previews\d: ' })
+    if ($list[0] -notmatch 'AAA.* \| .*BBB') { return "two tabs should have two previews: [$($list[0])]" }
+    if ($list[1] -ne 'previews2: ') { return "a single tab should have no preview of its own: [$($list[1])]" }
+    $n = 1..2 | ForEach-Object { Get-OrangeCount "$WorkDir\preview_s$_.png" }
+    if ($n[0] -gt 0) { return "the second tab should be in front at first (see $WorkDir\preview_s1.png)" }
+    if ((Get-OrangeCount "$WorkDir\preview_p1.png") -lt 40) { return "the first tab's preview does not show its orange lines (see $WorkDir\preview_p1.png)" }
+    if ($n[1] -lt 1500) { return "the cross of the second preview did not close its tab (see $WorkDir\preview_s2.png)" }
+}
+
+$tests['tabs: previews = 0 turns the previews off'] = {
+    $ini = New-Ini 'nopreview.ini' @('one = cmd.exe /k title AAA', 'two = cmd.exe /k title BBB') 'one, two' 'previews = 0'
+    $r = Invoke-Drive 'nopreview' $ini '{PREVIEWS:1}'
+    $script:last = $r
+    if (@($r) -notcontains 'previews1: ') { return "there are previews: $(@($r) -match '^previews')" }
+}
+
 $tests['closing the last tab ends the program'] = {
     $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
     $r = Invoke-Drive 'exit' $ini '{CLIENT:1089:595}{SLEEP:500}exit{ENTER}{SLEEP:1200}'

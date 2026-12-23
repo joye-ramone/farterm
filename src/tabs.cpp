@@ -35,6 +35,7 @@ void move_tab(App& app, int from, int to) {
         if (app.tabs[static_cast<size_t>(i)].get() == active) app.active = i;
     show_active_tab(app);
     invalidate_bar(app);
+    update_previews(app);
 }
 
 // The executable a command line starts, looked up the way CreateProcess does:
@@ -90,7 +91,7 @@ static void load_icons(Session& s, const std::wstring& command) {
 }
 
 // The taskbar's own interface, made the first time there is something to show.
-static ITaskbarList3* taskbar(App& app) {
+ITaskbarList3* taskbar_list(App& app) {
     if (!app.taskbar) {
         if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&app.taskbar))))
             return nullptr;
@@ -99,22 +100,24 @@ static ITaskbarList3* taskbar(App& app) {
     return app.taskbar.Get();
 }
 
+// farterm's own icon, in one of the system's sizes (SM_CXICON, SM_CYICON...).
+HICON own_icon(int cx, int cy) {
+    return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_FARTERM), IMAGE_ICON,
+                                         GetSystemMetrics(cx), GetSystemMetrics(cy), LR_SHARED));
+}
+
 // The taskbar and Alt+Tab show the icon of the program in the active tab, or
 // farterm's own if that program has none. A program's icon has farterm's small
 // one in its corner on the taskbar, to tell it from the program in a window of its own.
 void update_icon(App& app) {
-    const auto own = [](int cx, int cy) {
-        return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_FARTERM), IMAGE_ICON,
-                                             GetSystemMetrics(cx), GetSystemMetrics(cy), LR_SHARED));
-    };
     const Session& s = cur(app);
-    const HICON    big = s.icon_big ? s.icon_big : own(SM_CXICON, SM_CYICON);
-    const HICON    little = s.icon_small ? s.icon_small : s.icon_big ? s.icon_big : own(SM_CXSMICON, SM_CYSMICON);
+    const HICON    big = s.icon_big ? s.icon_big : own_icon(SM_CXICON, SM_CYICON);
+    const HICON    little = s.icon_small ? s.icon_small : s.icon_big ? s.icon_big : own_icon(SM_CXSMICON, SM_CYSMICON);
     SendMessageW(app.hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
     SendMessageW(app.hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(little));
-    if (ITaskbarList3* const bar = taskbar(app)) {
+    if (ITaskbarList3* const bar = taskbar_list(app)) {
         const bool others = s.icon_big || s.icon_small;
-        bar->SetOverlayIcon(app.hwnd, others ? own(SM_CXSMICON, SM_CYSMICON) : nullptr, others ? L"farterm" : L"");
+        bar->SetOverlayIcon(app.hwnd, others ? own_icon(SM_CXSMICON, SM_CYSMICON) : nullptr, others ? L"farterm" : L"");
     }
 }
 
@@ -155,7 +158,7 @@ void update_progress(App& app) {
         if (app.tabs[i]->term.progress_state() != ProgressState::None) shown = app.tabs[i].get();
     if (!shown && !app.taskbar) return; // nothing to show and nothing to take back
 
-    if (!taskbar(app)) return;
+    if (!taskbar_list(app)) return;
     TBPFLAG flag = TBPF_NOPROGRESS;
     if (shown) {
         switch (shown->term.progress_state()) {
@@ -247,6 +250,7 @@ bool open_tab(App& app, const std::wstring& command, const std::wstring& name, c
     update_title(app);
     update_icon(app);
     update_progress(app);
+    update_previews(app);
     return true;
 }
 
@@ -328,6 +332,7 @@ void switch_tab(App& app, int index) {
     update_title(app);
     update_icon(app);
     update_progress(app);
+    update_previews(app);
     place_console_windows(app);
     invalidate_all(app);
 }
@@ -369,6 +374,7 @@ void close_tab(App& app, int index) {
     }
     const bool was_active = index == app.active;
     release_console_window(*app.tabs[static_cast<size_t>(index)]);
+    remove_preview(app, *app.tabs[static_cast<size_t>(index)]);
     end_session(app, std::move(app.tabs[static_cast<size_t>(index)]));
     app.tabs.erase(app.tabs.begin() + index);
     if (index < app.active || app.active >= static_cast<int>(app.tabs.size())) --app.active;
@@ -377,4 +383,5 @@ void close_tab(App& app, int index) {
     update_title(app);
     update_icon(app); // before this the window still held the closed tab's icon
     update_progress(app);
+    update_previews(app);
 }

@@ -255,7 +255,7 @@ RECT Renderer::rows_rect(int first, int end, int cols, int rows) const {
 void Renderer::resize(UINT width, UINT height) {
     width_ = width;
     height_ = height;
-    if (target_) target_->Resize(D2D1::SizeU(width, height));
+    if (window_target_) window_target_->Resize(D2D1::SizeU(width, height));
     retained_ = false;
 }
 
@@ -274,12 +274,14 @@ bool Renderer::ensure_target() {
     if (FAILED(d2d_->CreateHwndRenderTarget(
             props,
             D2D1::HwndRenderTargetProperties(hwnd_, D2D1::SizeU(width_, height_), D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS),
-            &target_)))
+            &window_target_)))
         return false;
+    target_ = window_target_;
     retained_ = false;
     target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
     target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
     if (FAILED(target_->CreateSolidColorBrush(color(0xFFFFFF), &brush_))) {
+        window_target_.Reset();
         target_.Reset(); // a target without its brush is no use: try for both again next time
         return false;
     }
@@ -726,6 +728,80 @@ void Renderer::paint(const Terminal& term, const FrameInfo& frame) {
         squares_.Reset();
         brush_.Reset();
         target_.Reset();
+        window_target_.Reset();
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
+}
+
+HBITMAP Renderer::new_bitmap(int width, int height) {
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    return CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+}
+
+void Renderer::make_opaque(HBITMAP bitmap) {
+    BITMAP info{};
+    if (!GetObjectW(bitmap, sizeof(info), &info) || !info.bmBits) return;
+    GdiFlush(); // what GDI has yet to draw
+    auto* const  pixels = static_cast<uint32_t*>(info.bmBits);
+    const size_t count = static_cast<size_t>(info.bmWidth) * static_cast<size_t>(info.bmHeight);
+    for (size_t i = 0; i < count; ++i) pixels[i] |= 0xFF000000;
+}
+
+HBITMAP Renderer::picture(const Terminal& term, const FrameInfo& frame) {
+    if (width_ == 0 || height_ == 0) return nullptr;
+    const HBITMAP bitmap = new_bitmap(static_cast<int>(width_), static_cast<int>(height_));
+    if (!bitmap) return nullptr;
+    const HDC     dc = CreateCompatibleDC(nullptr);
+    const HGDIOBJ old = SelectObject(dc, bitmap);
+    const RECT    all{0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_)};
+    bool          drawn = false;
+
+    ComPtr<ID2D1DCRenderTarget>  target;
+    ComPtr<ID2D1SolidColorBrush> brush;
+    const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f);
+    if (SUCCEEDED(d2d_->CreateDCRenderTarget(&props, &target)) && SUCCEEDED(target->BindDC(dc, &all)) &&
+        SUCCEEDED(target->CreateSolidColorBrush(color(0xFFFFFF), &brush))) {
+        target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+        // What belongs to the window's target makes room while this one is drawn on.
+        ComPtr<ID2D1RenderTarget>     window_target = std::move(target_);
+        ComPtr<ID2D1SolidColorBrush>  window_brush = std::move(brush_);
+        ComPtr<ID2D1Bitmap>           window_overlay = std::move(overlay_bitmap_);
+        ComPtr<ID2D1BitmapBrush>      window_squares = std::move(squares_);
+        ComPtr<ID2D1HwndRenderTarget> window_itself = std::move(window_target_); // paint() lets go of it if the device is lost
+        const uint64_t                overlay_id = overlay_bitmap_id_;
+        const bool                    retained = retained_;
+        const bool                    timed = timed_;
+        target_ = target;
+        brush_ = brush;
+        retained_ = false;
+        timed_ = false;
+        paint(term, frame);
+        drawn = retained_;
+        target_ = std::move(window_target);
+        brush_ = std::move(window_brush);
+        overlay_bitmap_ = std::move(window_overlay);
+        squares_ = std::move(window_squares);
+        window_target_ = std::move(window_itself);
+        overlay_bitmap_id_ = overlay_id;
+        retained_ = retained;
+        timed_ = timed;
+    }
+    target.Reset(); // before the DC it is bound to
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    if (!drawn) {
+        DeleteObject(bitmap);
+        return nullptr;
+    }
+    make_opaque(bitmap);
+    return bitmap;
 }

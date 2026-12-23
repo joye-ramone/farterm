@@ -187,6 +187,11 @@ public:
     }
     void resize(UINT width, UINT height);
     void paint(const Terminal& term, const FrameInfo& frame);
+    // The same frame, whole, in a bitmap instead of the window, which stays as it
+    // is. The caller deletes it. Null: it could not be drawn, or the window has had no size yet.
+    HBITMAP picture(const Terminal& term, const FrameInfo& frame);
+    static HBITMAP new_bitmap(int width, int height); // 32 bits, top row first
+    static void    make_opaque(HBITMAP bitmap);       // GDI and Direct2D leave the fourth byte at 0
 
     // The title bar lives in a strip above the grid. Inset 0 = no bar...
     void set_top_inset(int pixels) { top_inset_ = pixels; }
@@ -270,7 +275,8 @@ private:
     HWND hwnd_ = nullptr;
     Microsoft::WRL::ComPtr<ID2D1Factory>          d2d_;
     Microsoft::WRL::ComPtr<IDWriteFactory>        dwrite_;
-    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> target_;
+    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> window_target_;
+    Microsoft::WRL::ComPtr<ID2D1RenderTarget>     target_;         // what is drawn on: window_target_, or a bitmap while picture() draws
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush>  brush_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap>           overlay_bitmap_; // belongs to target_
     uint64_t                                      overlay_bitmap_id_ = 0;

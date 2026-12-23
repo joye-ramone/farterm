@@ -54,6 +54,8 @@ Windows. Windows 10 before 1809 has no ConPTY and cannot run it.
 - Zoom with `Ctrl`+wheel; per-monitor DPI.
 - Pictures in Far's Quick View panel (with the plugin in `far/plugin/`).
 - Progress of a long job as a line in its tab and on the taskbar button.
+- With several tabs, a preview of each on the taskbar: a click brings that tab
+  forward, its cross closes it.
 - A new tab starts in the folder the active tab's program is in.
 - The taskbar icon is the icon of the program in the active tab, with farterm's
   own small one in its corner.
@@ -281,6 +283,11 @@ The example file lists every key with its default: window size in cells,
 history length, frames and the cursor (below), copy on select, the question
 before a paste, the 16 colours, and `confirm_close` in `[tabs]`, which makes
 closing a window with several tabs ask first.
+
+A window with several tabs has a preview of each on the taskbar. Windows then
+shows the previews when the taskbar button is clicked, instead of bringing the
+window forward at once. `previews = 0` in `[tabs]` goes back to one preview, of
+the window.
 
 Frames, such as those of Far's panels and dialogs, can be drawn in several ways;
 double lines stay double and single ones single. `lines` in `[frames]` is
@@ -686,6 +693,7 @@ make farterm call on a server of the sender's choosing.
 | `src/app.h` | What the parts of the window share: the state of the application and of a tab. |
 | `src/window.cpp` | The window procedure, what is invalidated and painted, the grid's size, the frame without a caption. |
 | `src/tabs.cpp` | Opening, closing, switching and moving tabs; the taskbar icon and progress. |
+| `src/previews.cpp` | A preview of every tab on the taskbar: the windows that stand for the tabs there. |
 | `src/input.cpp` | Keyboard (Win32 Input Mode, farterm's shortcuts), mouse, selection and clipboard. |
 | `src/entry.cpp` | Typing into the bar: a tab's name, the search text. |
 | `src/overlay.cpp` | The picture over the cells: when it shows and where it is cut away. `src/zoom.h`: where it lies when looked at closer. `src/upright.h`: a photo turned the right way up. |

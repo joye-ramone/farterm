@@ -65,6 +65,8 @@ void end_entry(App& app, bool keep) {
             while (!name.empty() && name.back() == L' ') name.pop_back();
             name.erase(0, name.find_first_not_of(L' '));
             s->custom_name = name;
+            name_preview(*s);
+            stale_previews(app);
             if (s == &cur(app)) update_title(app);
         }
     }

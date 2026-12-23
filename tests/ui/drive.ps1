@@ -28,6 +28,10 @@
 #   {BOUNDS:n}    print the window's visible bounds and the grid's area as "bounds<n>: x,y wxh client wxh"
 #   {ANSWERS:n}   print how long the window takes to answer, as "answers<n>: <ms> ms"
 #   {WINDOWS:n}   print the visible windows of the program as "windows<n>: <count> <classes>"
+#   {PREVIEWS:n}  print the titles of the tabs' previews on the taskbar as "previews<n>: a | b", sorted
+#   {PREVIEWSHOT:n:i}   save what Windows shows as the preview of number i of those (from 0) as <Out>_p<n>.png
+#   {PREVIEWCLICK:i} {PREVIEWCLOSE:i}   what the taskbar sends when that preview, or its cross, is clicked.
+#                 A click brings the window forward and so TAKES THE KEYBOARD: not for run.ps1
 #
 # The keys are posted, not pressed. {CTRL:vk} and the like therefore reach the
 # program with the right key and modifiers but with the plain key's character:
@@ -90,6 +94,39 @@ public static class W {
       if (owner == pid && IsWindowVisible(w)) { var s = new System.Text.StringBuilder(128); GetClassNameW(w, s, 128); count++; classes += " " + s; }
       return true; }, IntPtr.Zero);
     return count + classes;
+  }
+  // The windows that stand for the tabs in the taskbar's previews, by title.
+  public static IntPtr[] Previews(uint pid) {
+    var found = new System.Collections.Generic.List<IntPtr>();
+    EnumWindows(delegate(IntPtr w, IntPtr lp) {
+      uint owner; GetWindowThreadProcessId(w, out owner);
+      if (owner == pid) { var s = new System.Text.StringBuilder(128); GetClassNameW(w, s, 128); if (s.ToString() == "FarTermTab") found.Add(w); }
+      return true; }, IntPtr.Zero);
+    found.Sort(delegate(IntPtr a, IntPtr b) { return string.CompareOrdinal(Title(a), Title(b)); });
+    return found.ToArray();
+  }
+  public static string Title(IntPtr h) { var s = new System.Text.StringBuilder(512); GetWindowTextW(h, s, 512); return s.ToString(); }
+  [StructLayout(LayoutKind.Sequential)] struct THUMB { public int flags; public RECT dest, source; public byte opacity; public int visible, clientOnly; }
+  [DllImport("dwmapi.dll")] static extern int DwmRegisterThumbnail(IntPtr dest, IntPtr source, out IntPtr thumb);
+  [DllImport("dwmapi.dll")] static extern int DwmUnregisterThumbnail(IntPtr thumb);
+  [DllImport("dwmapi.dll")] static extern int DwmUpdateThumbnailProperties(IntPtr thumb, ref THUMB p);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr CreateWindowExW(uint ex, string cls, string name, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr p);
+  [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
+  // Has Windows show the preview in a small window of ours, as the taskbar does, and photographs that.
+  public static string PreviewShot(IntPtr preview, string path, int width, int height) {
+    IntPtr w = CreateWindowExW(0x08000088, "Static", "", 0x80000000, 40, 40, width, height, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);   // topmost, no taskbar button, never active
+    IntPtr thumb; int hr = DwmRegisterThumbnail(w, preview, out thumb);
+    if (hr == 0) {
+      THUMB p = new THUMB(); p.flags = 1 | 4 | 8; p.dest.R = width; p.dest.B = height; p.opacity = 255; p.visible = 1;
+      hr = DwmUpdateThumbnailProperties(thumb, ref p);
+      ShowWindow(w, 4); System.Threading.Thread.Sleep(900);
+      using (Bitmap bmp = new Bitmap(width, height)) {
+        using (Graphics g = Graphics.FromImage(bmp)) g.CopyFromScreen(40, 40, 0, 0, bmp.Size);
+        bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+      }
+      DwmUnregisterThumbnail(thumb);
+    }
+    DestroyWindow(w); return "previewshot 0x" + hr.ToString("x");
   }
   public static long Hit(IntPtr h, int x, int y) { return (long)SendMessageW(h, 0x84, IntPtr.Zero, (IntPtr)ScreenLParam(h, x, y)); }
   public static string State(IntPtr h) {
@@ -294,6 +331,10 @@ try {
             elseif ($name -eq 'VK') { [W]::Key($h, [uint32]$arg, $false) }
             elseif ($name -eq 'BOUNDS') { "bounds$($arg): " + [W]::Bounds($h) }
             elseif ($name -eq 'ANSWERS') { $sw = [Diagnostics.Stopwatch]::StartNew(); [void][W]::SendMessageW($h, 0, [IntPtr]::Zero, [IntPtr]::Zero); "answers$($arg): $($sw.ElapsedMilliseconds) ms" }
+            elseif ($name -eq 'PREVIEWS') { "previews$($arg): " + (([W]::Previews([uint32]$p.Id) | ForEach-Object { [W]::Title($_) }) -join ' | ') }
+            elseif ($name -eq 'PREVIEWSHOT') { [W]::PreviewShot(@([W]::Previews([uint32]$p.Id))[[int]$arg2], ($Out -replace '\.png$', "_p$arg.png"), 400, 300) }
+            elseif ($name -eq 'PREVIEWCLICK') { [void][W]::PostMessageW(@([W]::Previews([uint32]$p.Id))[[int]$arg], 0x6, [IntPtr]1, [IntPtr]::Zero); Start-Sleep -Milliseconds 400 }
+            elseif ($name -eq 'PREVIEWCLOSE') { [void][W]::PostMessageW(@([W]::Previews([uint32]$p.Id))[[int]$arg], 0x112, [IntPtr]0xF060, [IntPtr]::Zero); Start-Sleep -Milliseconds 400 }
             elseif ($name -eq 'WINDOWS') { "windows$($arg): " + [W]::Windows([uint32]$p.Id) }
             elseif ($name -eq 'RCLICKPLUS' -or $name -eq 'CLICKPLUS') {
                 # The bar ends where a point in the middle of the window stops being "caption";

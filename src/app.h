@@ -41,6 +41,7 @@ inline constexpr UINT_PTR kConsoleAdoptTimer = 3; // a new tab's console window 
 inline constexpr UINT_PTR kConsoleChildTimer = 4; // a program has a window of its own in a console window
 inline constexpr UINT_PTR kFontSaveTimer = 5;     // the wheel has come to rest: the size goes into the settings
 inline constexpr UINT_PTR kUpdateTimer = 6;       // a daily check may be due
+inline constexpr UINT_PTR kPreviewTimer = 7;      // the taskbar's previews are out of date
 inline constexpr UINT     kFontSaveMs = 1000;
 inline constexpr UINT     kSettleTickMs = 20;
 inline constexpr ULONGLONG kSettleQuietMs = 60;  // output must be quiet this long before the image is pinned
@@ -156,6 +157,10 @@ struct Session {
     HWND              console = nullptr; // the window GetConsoleWindow() gives the tab's programs, taken into farterm's
     int               console_tries = 0; // ...looked for this many times so far
     std::vector<RECT> console_rects;     // what programs have put in it: the window's region
+
+    HWND preview = nullptr;     // stands for the tab in the taskbar's previews (previews.cpp)
+    bool preview_seen = false;  // Windows has a picture of the tab from us...
+    bool preview_stale = false; // ...that is no longer what the tab looks like
 
     Session() = default;
     Session(const Session&) = delete;
@@ -336,6 +341,8 @@ struct App {
     std::vector<TabProgress>  progress;   // scratch: tab bar progress lines
     Microsoft::WRL::ComPtr<ITaskbarList3> taskbar; // made when there is something to show on the taskbar button
     UINT       taskbar_message = 0; // the message that says that button is there
+    std::vector<HWND> preview_order; // the previews as the taskbar has them
+    bool       previews_due = false; // kPreviewTimer runs
     TabProfile new_profile;         // being saved: what the question about its name is for
 
     uint64_t next_image_id = 0;
@@ -375,6 +382,7 @@ void update_far_mark(App& app);
 void grid_size(App& app, int& cols, int& rows);
 SIZE window_size_for_grid(App& app, int cols, int rows);
 RECT unseen_frame(HWND hwnd);
+HBITMAP tab_picture(App& app, int index);
 void layout(App& app);
 void change_font(App& app, const std::wstring& family, float pt);
 void zoom(App& app, int steps);
@@ -468,6 +476,8 @@ void set_profiles(App& app);
 TabProfile active_tab_profile(App& app);
 std::wstring tab_label(const Session& s);
 void move_tab(App& app, int from, int to);
+ITaskbarList3* taskbar_list(App& app);
+HICON own_icon(int cx, int cy);
 void update_icon(App& app);
 void update_progress(App& app);
 bool open_tab(App& app, const std::wstring& command, const std::wstring& name, const std::wstring& dir = std::wstring(),
@@ -479,3 +489,10 @@ void show_profile_menu(App& app, bool centred);
 void switch_tab(App& app, int index);
 void end_session(App& app, std::unique_ptr<Session> s);
 void close_tab(App& app, int index);
+
+// previews.cpp - a preview of every tab on the taskbar
+void update_previews(App& app, bool anew = false);
+void remove_preview(App& app, Session& s);
+void name_preview(Session& s);
+void stale_previews(App& app, Session* only = nullptr);
+void on_preview_timer(App& app);

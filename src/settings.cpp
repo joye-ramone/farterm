@@ -152,6 +152,7 @@ void reload_settings(App& app) {
     // A font that is the same as before is not set again.
     if (app.cfg.font_family != old.font_family || app.cfg.font_pt != old.font_pt)
         change_font(app, app.cfg.font_family, app.cfg.font_pt);
+    update_previews(app);
     layout(app); // also redraws everything
     restart_blink(app);
 }

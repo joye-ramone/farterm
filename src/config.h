@@ -49,6 +49,7 @@ struct Config {
     bool            copy_on_select = false;
     bool            confirm_paste = true;  // ask before pasting several lines, where each would be run
     bool            confirm_close = false; // ask before closing a window with several tabs
+    bool            previews = true;       // [tabs] previews: every tab has one of its own on the taskbar
     std::wstring    command;               // what a tab runs; empty = %COMSPEC%
     bool            far_view = true;       // [far] view: F3 on a picture in Far shows it (the plugin does)
     int             far_view_pause = 200;  // [far] view_pause: in an archive, how long the keys rest before the picture is taken out, ms
