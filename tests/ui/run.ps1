@@ -367,6 +367,19 @@ $tests['three tabs: rename, switch, search'] = {
     if ($bad) { return "second tab: $bad" }
 }
 
+$tests['tabs: a name goes before the title'] = {
+    # The program's title stays, also one it sets later; an empty name leaves the title alone.
+    $ini = New-Ini 'name.ini' @('c = cmd.exe /k "title ONE& prompt $G"') 'c'
+    $name = '{CLIENT:1089:595}{SLEEP:500}{CTRLSHIFT:82}{SLEEP:200}work{ENTER}{SLEEP:300}'
+    foreach ($case in @(@($name, '^title: work: .*ONE'),
+                        @(($name + 'title TWO{ENTER}{SLEEP:500}'), '^title: work: .*TWO'),
+                        @(($name + '{CTRLSHIFT:82}{SLEEP:200}{BACK}{BACK}{BACK}{BACK}{ENTER}{SLEEP:300}'), '^title: (?!.*work).*ONE'))) {
+        $r = Invoke-Drive 'name' $ini $case[0] -StartTitle 'ONE' -StartWaitMs 500
+        $script:last = $r
+        if (-not ($r -match $case[1])) { return "expected $($case[1]), got: $($r -match '^title: ')" }
+    }
+}
+
 $tests['closing the last tab ends the program'] = {
     $ini = New-Ini 'cmd.ini' @('c = cmd.exe /k prompt $G') 'c'
     $r = Invoke-Drive 'exit' $ini '{CLIENT:1089:595}{SLEEP:500}exit{ENTER}{SLEEP:1200}'

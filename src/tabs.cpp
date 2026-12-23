@@ -12,11 +12,11 @@ const TabProfile* find_profile(const Config& cfg, const std::wstring& name) {
     return nullptr;
 }
 
-const std::wstring& tab_label(const Session& s) {
-    static const std::wstring fallback = L"farterm";
-    if (!s.custom_name.empty()) return s.custom_name;
-    if (!s.term.title().empty()) return s.term.title();
-    return s.name.empty() ? fallback : s.name;
+// The tab's own title, after the name the user gave it, if any: "work: C:\src".
+std::wstring tab_label(const Session& s) {
+    std::wstring label = !s.term.title().empty() ? s.term.title() : !s.name.empty() ? s.name : L"farterm";
+    if (!s.custom_name.empty()) label.insert(0, s.custom_name + L": ");
+    return label;
 }
 
 static void pty_write(const char* data, size_t len, void* user) {

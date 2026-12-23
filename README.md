@@ -336,7 +336,7 @@ Every key goes to the program in the tab, except these:
 | `Ctrl+Shift+F1` | farterm's version and a list of these keys, and those of the picture view; again, or `Esc`, puts it away |
 | `Ctrl+Shift+T` / `Ctrl+Shift+W` | the menu of the "+" (profiles, settings, keys, font, updates) / close tab |
 | `Ctrl+Shift+PgDn` / `Ctrl+Shift+PgUp`, `Ctrl+Shift`+wheel down / up | next / previous tab |
-| `Ctrl+Shift+R` | name the tab (`Enter` keeps the name, `Esc` does not; an empty name gives the tab its own title back) |
+| `Ctrl+Shift+R` | name the tab (`Enter` keeps the name, `Esc` does not); it goes before the tab's own title, as in `work: C:\src`; an empty name takes it away |
 | `Ctrl+Shift+F` | search: type the text; `Enter` or `F3` goes to the match before, `Shift+Enter` or `Shift+F3` to the one after, `Esc` ends |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | copy the selection / paste |
 | `Shift+PgUp` / `Shift+PgDn` | page through history (not in full-screen programs; in Far, with the panels off) |

@@ -21,7 +21,7 @@
 //   Ctrl+Shift+T / Ctrl+Shift+W        the menu of "+" / close tab
 //   Ctrl+Shift+PgDn / Ctrl+Shift+PgUp  next / previous tab
 //   Ctrl+Shift+R                       name the tab (Enter keeps the name, Esc does not;
-//                                      an empty name gives the tab its own title back)
+//                                      it goes before the title, an empty name takes it away)
 //   Ctrl+Shift+F                       search: type the text; Enter or F3 goes to the match
 //                                      before, Shift+Enter or Shift+F3 to the one after, Esc ends
 //   Ctrl+Shift+C / Ctrl+Shift+V        copy the selection / paste

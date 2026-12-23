@@ -136,7 +136,7 @@ struct Session {
     bool         empty = false; // no program: the window is open, but nothing has been picked yet
     std::wstring command; // what it runs...
     std::wstring dir;     // ...and the folder that was started in, if one was given
-    std::wstring custom_name; // the name the user gave the tab; wins over both
+    std::wstring custom_name; // the name the user gave the tab; goes before its title
     HICON        icon_big = nullptr;   // the icon of the program it was started with, if it has one
     HICON        icon_small = nullptr;
     Terminal    term;
@@ -466,7 +466,7 @@ bool overlay_view(Session& s, OverlayView& view, const uint32_t* palette);
 const TabProfile* find_profile(const Config& cfg, const std::wstring& name);
 void set_profiles(App& app);
 TabProfile active_tab_profile(App& app);
-const std::wstring& tab_label(const Session& s);
+std::wstring tab_label(const Session& s);
 void move_tab(App& app, int from, int to);
 void update_icon(App& app);
 void update_progress(App& app);
