@@ -998,6 +998,33 @@ $tests['far: F3 shows a picture that is inside an archive'] = {
     if ($n[4] -lt 5700 -or $n[4] -gt 7700) { return "F3 after Esc should show the texture again: the cursor is left on the picture last seen; $seen" }
 }
 
+# F3 in the results of Find File: the pictures found, in two folders, are gone through in the view.
+$tests['far: F3 shows a picture in the results of Find File'] = {
+    $farCmd = New-FarSetup 'found'
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
+    New-Item -ItemType Directory -Force "$WorkDir\found\one", "$WorkDir\found\two" | Out-Null
+    Copy-Item "$WorkDir\pictures\a_picture.png" "$WorkDir\found\one"
+    Copy-Item "$WorkDir\pictures\b_wide.png", "$WorkDir\pictures\c_texture.dds" "$WorkDir\found\two"
+    $ini = New-Ini 'far.ini' @("far = $farCmd") 'far'
+    $t = '{CLIENT:1089:595}{SLEEP:1500}{ALT:118}{SLEEP:800}*.png,*.dds{ENTER}{SLEEP:2000}{SHOT:1}' +   # Alt+F7
+         '{VK:114}{SLEEP:2000}{SHOT:2}' +                   # F3: the first one found
+         '{VK:34}{SLEEP:1500}{SHOT:3}' +                    # PgDn: the next, in the other folder
+         '{VK:35}{SLEEP:1500}{SHOT:4}' +                    # End: the texture
+         '{ESC}{SLEEP:1500}{SHOT:5}' +                      # Esc: the results, not Far's viewer
+         '{VK:114}{SLEEP:2000}{SHOT:6}{ESC}{SLEEP:1200}' +  # F3 again: the cursor was left on the texture
+         '{ESC}{SLEEP:800}{F10}{SLEEP:600}{ENTER}{SLEEP:800}'
+    $r = Invoke-Drive 'farfound' $ini $t -StartWaitMs 3000 -StartTitle '} - Far'
+    $script:last = $r
+    $n = 1..6 | ForEach-Object { Get-OrangeCount "$WorkDir\farfound_s$_.png" }
+    $black = 1..6 | ForEach-Object { Get-ShadeCount "$WorkDir\farfound_s$_.png" 0 }
+    $seen = "orange / black pixels counted in the six photographs: $($n -join ', ') / $($black -join ', ') (see $WorkDir\farfound_s*.png)"
+    if ($n[1] -lt 22000 -or $n[1] -gt 27000) { return "F3 should show the first picture found; $seen" }
+    if ($n[2] -lt 900 -or $n[2] -gt 1700) { return "PgDn should show the second picture found; $seen" }
+    if ($n[3] -lt 5700 -or $n[3] -gt 7700) { return "End should show the last picture found; $seen" }
+    if ($n[4] -gt 0 -or $black[4] -gt 20000) { return "after Esc the results should be back; $seen" }
+    if ($n[5] -lt 5700 -or $n[5] -gt 7700) { return "F3 after Esc should show the texture again: the cursor is left on the picture last seen; $seen" }
+}
+
 # Going back in an archive shows the kept copy; marks made there are in the archive's panel after Esc, and no copy is left behind.
 $tests['far: marking and going back in an archive'] = {
     $farCmd = New-FarSetup

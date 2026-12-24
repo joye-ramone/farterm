@@ -38,6 +38,10 @@
 //
 // so that Far's viewer, which is on the screen for a moment then, is not seen.
 //
+// F3 in the results of Find File is Far's too, and the view opens on its viewer
+// in the same way. The files are on a drive there, so the pictures before and
+// after come from the list of results, without Far's help.
+//
 // It also tells the terminal what its history is to Far at the moment:
 //
 //     OSC 9999 ; scroll ; 0 ST    Far's own screen fills the window (panels, editor, a dialog)
@@ -75,6 +79,9 @@ DEFINE_GUID(kPluginGuid, 0xfb6b119a, 0x37a3, 0x4808, 0x99, 0xc0, 0xf2, 0x71, 0x7
 // {5D0E2C0B-6D53-4C0E-9B55-0A3C2E0F7A61}
 DEFINE_GUID(kViewDialogGuid, 0x5d0e2c0b, 0x6d53, 0x4c0e, 0x9b, 0x55, 0x0a, 0x3c, 0x2e, 0x0f, 0x7a, 0x61);
 
+// Far's own dialog with the results of Find File: {536754EB-C2D1-4626-933F-A25D1E1D110A}
+DEFINE_GUID(kFoundDialogGuid, 0x536754eb, 0xc2d1, 0x4626, 0x93, 0x3f, 0xa2, 0x5d, 0x1e, 0x1d, 0x11, 0x0a);
+
 namespace {
 
 PluginStartupInfo g_far{};
@@ -103,6 +110,7 @@ Borrowed     g_borrowed = Borrowed::No;
 std::wstring g_borrowed_name;      // Awaited: the name F3 was pressed on
 intptr_t     g_borrowed_next = -1; // Closing, Closed: the panel item to go on to; -1 for none
 size_t       g_borrowed_cursor = 0; // Closing, Closed: the panel item to leave the cursor on, if none
+HANDLE       g_borrowed_found = nullptr; // Closing, Closed: the Find File results to go back to, not the panels
 bool         g_stepping = false;   // between one such picture and the next: no view is open
 ULONGLONG    g_stepping_since = 0;
 size_t       g_step_item = 0;      // ...the panel item of the next one
@@ -480,6 +488,12 @@ uint64_t panel_item_size(size_t item) {
     return g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELITEM, static_cast<intptr_t>(item), &get) ? get.Item->FileSize : 0;
 }
 
+uint64_t file_size(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA file{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &file)) return 0;
+    return static_cast<uint64_t>(file.nFileSizeHigh) << 32 | file.nFileSizeLow;
+}
+
 std::wstring panel_item_name(size_t item) {
     const intptr_t size = g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELITEM, static_cast<intptr_t>(item), nullptr);
     if (size <= 0) return {};
@@ -529,7 +543,8 @@ struct View {
     std::wstring        dir;
     std::wstring        file;     // not empty: the panel's files are not on a drive, and this is Far's copy of the one shown
     intptr_t            next = -1; // ...and the panel item to show after this one, which closes the view first
-    std::vector<size_t> pictures; // the panel's pictures, by their place in the panel
+    std::vector<std::wstring> found; // not empty: the pictures are those of Find File, by their full names
+    std::vector<size_t> pictures; // the panel's pictures, by their place in the panel; with `found`, in the list of results
     size_t              at = 0;   // the one shown, in `pictures`
     size_t              goal = 0; // the one the keys are on, and the title names: another than `at` until its picture is asked for
     HANDLE              dlg = nullptr;
@@ -544,6 +559,13 @@ struct View {
     bool                dragging = false; // the left button is down: the picture goes with the pointer
     COORD               drag_at{};
 };
+
+// The full name of the picture `at`, if it is a file on a drive.
+bool view_path(const View& view, size_t at, std::wstring& path) {
+    if (view.found.empty()) return panel_picture(view.pictures[at], view.dir, path);
+    path = view.found[at];
+    return true;
+}
 
 constexpr int kViewPicture = 0; // the dialog's items
 constexpr int kViewTitle = 1;
@@ -581,13 +603,13 @@ std::wstring size_text(uint64_t bytes) {
 void view_title(View& view) {
     std::wstring path;
     if (view.file.empty())
-        panel_picture(view.pictures[view.goal], view.dir, path);
+        view_path(view, view.goal, path);
     else
         panel_picture_name(view.pictures[view.goal], path);
     const size_t slash = path.find_last_of(L'\\');
     const std::wstring number = std::to_wstring(view.goal + 1);
     const std::wstring count = std::to_wstring(view.pictures.size());
-    view.marked = is_marked(view.pictures[view.goal]);
+    view.marked = view.found.empty() && is_marked(view.pictures[view.goal]);
     view.title = L" " + std::wstring(count.size() - number.size(), L' ') + number + L"/" + count + (view.marked ? L" \x221A " : L"   ") +
                  (slash == std::wstring::npos ? path : path.substr(slash + 1));
     const size_t width = static_cast<size_t>(view.cols);
@@ -598,7 +620,7 @@ void view_title(View& view) {
     // width, so that what the terminal writes after it stays where it is too.
     constexpr size_t kSizeField = 12;
     const size_t     name_col = 1 + count.size() * 2 + 1 + 3;
-    view.info = std::wstring(name_col, L' ') + size_text(panel_item_size(view.pictures[view.goal]));
+    view.info = std::wstring(name_col, L' ') + size_text(view.found.empty() ? panel_item_size(view.pictures[view.goal]) : file_size(path));
     view.info_col = static_cast<int>(name_col + kSizeField);
     if (view.info.size() < width) view.info.append(width - view.info.size(), L' ');
     view.info.resize(width);
@@ -624,7 +646,7 @@ void view_send_ahead(const View& view, size_t at) {
     if (at >= view.pictures.size()) return;
     std::wstring path;
     if (view.file.empty()) {
-        if (!panel_picture(view.pictures[at], view.dir, path)) return;
+        if (!view_path(view, at, path)) return;
     } else if (const std::wstring* kept = kept_copy(view.pictures[at])) {
         path = *kept;
     } else {
@@ -636,7 +658,7 @@ void view_send_ahead(const View& view, size_t at) {
 // Asks the terminal for the picture, under the two rows of text.
 void view_send(const View& view) {
     std::wstring path = view.file;
-    if (path.empty() && !panel_picture(view.pictures[view.at], view.dir, path)) return;
+    if (path.empty() && !view_path(view, view.at, path)) return;
     g_shown = L"img;0;" + std::to_wstring(kViewTop) + L';' + std::to_wstring(view.cols) + L';' + std::to_wstring(view.rows - kViewTop) + L';' + path;
     send(g_shown);
     if (g_back != 0) send(L"back;" + std::to_wstring(g_back)); // said anew of every picture
@@ -651,6 +673,7 @@ void view_send(const View& view) {
 // for g_pause_ms. A press after such a pause has its picture at once.
 
 View* g_view = nullptr;  // the open one
+bool  g_modified = false; // the last key pressed had Shift, Ctrl or Alt with it
 bool  g_repeat = false;  // the key that is being handled is held down, and this is not its first press
 ULONGLONG g_paged_at = 0; // when a key last went to another picture, in this view or between two
 
@@ -716,7 +739,7 @@ void view_show(HANDLE dlg, View& view, size_t at) {
 // Ins and Del: the file the title names is marked, or no longer. The panel is
 // told when the view is left for good (end_visit).
 void view_mark(HANDLE dlg, View& view, bool marked) {
-    if (view.marked == marked) return;
+    if (!view.found.empty() || view.marked == marked) return; // the results of Find File have no marks
     g_marks[view.pictures[view.goal]] = marked;
     view_title(view);
     view_title_show(dlg, view);
@@ -793,7 +816,7 @@ intptr_t WINAPI view_proc(HANDLE dlg, intptr_t msg, intptr_t param1, void* param
     }
     case DN_CLOSE:
         // Said before the dialog goes: Far draws what is under it, its viewer, at once.
-        if (view && !view->file.empty()) send(view->next >= 0 ? L"leave;next" : L"leave");
+        if (view && (!view->file.empty() || !view->found.empty())) send(view->next >= 0 ? L"leave;next" : L"leave");
         break;
     case DN_RESIZECONSOLE: {
         if (!view) break;
@@ -829,6 +852,51 @@ intptr_t WINAPI view_proc(HANDLE dlg, intptr_t msg, intptr_t param1, void* param
     return g_far.DefDlgProc(dlg, msg, param1, param2);
 }
 
+// Opens the view, whose pictures are known, and returns when it is closed.
+bool run_view(View& view) {
+    SMALL_RECT screen{};
+    if (!g_far.AdvControl(&kPluginGuid, ACTL_GETFARRECT, 0, &screen)) return false;
+    view.cols = screen.Right - screen.Left + 1;
+    view.rows = screen.Bottom - screen.Top + 1;
+    if (view.cols < 4 || view.rows <= kViewTop) return false;
+    view_title(view);
+
+    FarDialogItem items[3]{};
+    items[kViewPicture].Type = DI_USERCONTROL; // draws nothing; it is what has the keyboard
+    items[kViewPicture].Y1 = kViewTop;
+    items[kViewPicture].X2 = view.cols - 1;
+    items[kViewPicture].Y2 = view.rows - 1;
+    items[kViewPicture].Flags = DIF_FOCUS;
+    items[kViewTitle].Type = DI_TEXT;
+    items[kViewTitle].X2 = view.cols - 1;
+    items[kViewTitle].Data = view.title.c_str();
+    items[kViewInfo].Type = DI_TEXT;
+    items[kViewInfo].X2 = view.cols - 1;
+    items[kViewInfo].Y1 = items[kViewInfo].Y2 = 1;
+    items[kViewInfo].Data = view.info.c_str();
+    const HANDLE dlg = g_far.DialogInit(&kPluginGuid, &kViewDialogGuid, 0, 0, view.cols - 1, view.rows - 1, nullptr, items, 3,
+                                        0, FDLG_NODRAWSHADOW, view_proc, &view);
+    if (dlg == INVALID_HANDLE_VALUE) return false;
+
+    // The terminal is told first that the screen is Far's own (no history under
+    // it, the wheel goes to Far), then which picture.
+    if (g_scroll != 0) {
+        send(L"scroll;0");
+        g_scroll = 0;
+    }
+    view_send(view);
+    view.dlg = dlg;
+    if (!view.file.empty()) view_step(view); // keys pressed on the way here
+    g_viewing = true;
+    g_view = &view;
+    g_far.DialogRun(dlg);
+    g_view = nullptr;
+    g_viewing = false;
+    stop_still_timer(view);
+    g_far.DialogFree(dlg);
+    return true;
+}
+
 // F3 was on a picture: shows it until Esc. With `borrowed`, the picture is
 // Far's copy of a file that is not on a drive, and Far's viewer is opening on it.
 void show_view(const std::wstring* borrowed = nullptr) {
@@ -860,46 +928,7 @@ void show_view(const std::wstring* borrowed = nullptr) {
     const int64_t goal = static_cast<int64_t>(view.at) + (borrowed ? g_ahead : 0);
     view.goal = static_cast<size_t>(goal < 0 ? 0 : (goal > last ? last : goal));
 
-    SMALL_RECT screen{};
-    if (!g_far.AdvControl(&kPluginGuid, ACTL_GETFARRECT, 0, &screen)) return;
-    view.cols = screen.Right - screen.Left + 1;
-    view.rows = screen.Bottom - screen.Top + 1;
-    if (view.cols < 4 || view.rows <= kViewTop) return;
-    view_title(view);
-
-    FarDialogItem items[3]{};
-    items[kViewPicture].Type = DI_USERCONTROL; // draws nothing; it is what has the keyboard
-    items[kViewPicture].Y1 = kViewTop;
-    items[kViewPicture].X2 = view.cols - 1;
-    items[kViewPicture].Y2 = view.rows - 1;
-    items[kViewPicture].Flags = DIF_FOCUS;
-    items[kViewTitle].Type = DI_TEXT;
-    items[kViewTitle].X2 = view.cols - 1;
-    items[kViewTitle].Data = view.title.c_str();
-    items[kViewInfo].Type = DI_TEXT;
-    items[kViewInfo].X2 = view.cols - 1;
-    items[kViewInfo].Y1 = items[kViewInfo].Y2 = 1;
-    items[kViewInfo].Data = view.info.c_str();
-    const HANDLE dlg = g_far.DialogInit(&kPluginGuid, &kViewDialogGuid, 0, 0, view.cols - 1, view.rows - 1, nullptr, items, 3,
-                                        0, FDLG_NODRAWSHADOW, view_proc, &view);
-    if (dlg == INVALID_HANDLE_VALUE) return;
-
-    // The terminal is told first that the screen is Far's own (no history under
-    // it, the wheel goes to Far), then which picture.
-    if (g_scroll != 0) {
-        send(L"scroll;0");
-        g_scroll = 0;
-    }
-    view_send(view);
-    view.dlg = dlg;
-    if (borrowed) view_step(view); // keys pressed on the way here
-    g_viewing = true;
-    g_view = &view;
-    g_far.DialogRun(dlg);
-    g_view = nullptr;
-    g_viewing = false;
-    stop_still_timer(view);
-    g_far.DialogFree(dlg);
+    if (!run_view(view)) return;
 
     if (borrowed) {
         // Far's viewer is behind the view, or about to be, and has to go too;
@@ -908,6 +937,7 @@ void show_view(const std::wstring* borrowed = nullptr) {
         g_borrowed = Borrowed::Closing;
         g_borrowed_next = view.next;
         g_borrowed_cursor = view.pictures[view.goal];
+        g_borrowed_found = nullptr;
         g_stepping = view.next >= 0;
         g_stepping_since = GetTickCount64();
         g_step_item = view.next >= 0 ? static_cast<size_t>(view.next) : 0;
@@ -918,6 +948,88 @@ void show_view(const std::wstring* borrowed = nullptr) {
 
     end_visit(view.pictures[view.at]); // the cursor is left on the picture last looked at
     evaluate(); // takes the picture away, or puts back the Quick View panel's
+}
+
+// --- The results of Find File ---
+//
+// F3 there makes Far open its viewer, over the dialog. The view opens when that
+// viewer reports the file, as for a picture in an archive (below), and closes it
+// after itself. What is found has no place in a panel: the names are read from
+// the dialog's list, which has a row for each folder, ending in a backslash, and
+// under it a row for each file, the name in the last column.
+
+constexpr intptr_t kFoundList = 1; // the list among the dialog's items
+
+// The dialog with the results, if it is what is on top, or right under Far's
+// viewer there; nullptr if not.
+HANDLE found_dialog() {
+    WindowInfo window{};
+    window.StructSize = sizeof(window);
+    window.Pos = -1;
+    if (!g_far.AdvControl(&kPluginGuid, ACTL_GETWINDOWINFO, 0, &window)) return nullptr;
+    if (window.Type == WTYPE_VIEWER && window.Pos > 0) {
+        const intptr_t under = window.Pos - 1;
+        window = WindowInfo{};
+        window.StructSize = sizeof(window);
+        window.Pos = under;
+        if (!g_far.AdvControl(&kPluginGuid, ACTL_GETWINDOWINFO, 0, &window)) return nullptr;
+    }
+    if (window.Type != WTYPE_DIALOG) return nullptr;
+    const HANDLE dlg = reinterpret_cast<HANDLE>(window.Id);
+    DialogInfo   info{};
+    info.StructSize = sizeof(info);
+    if (!g_far.SendDlgMessage(dlg, DM_GETDIALOGINFO, 0, &info) || !IsEqualGUID(info.Id, kFoundDialogGuid)) return nullptr;
+    return dlg;
+}
+
+// Far's viewer is opening on `path` over the results in `dlg`: shows the picture instead.
+void show_found(HANDLE dlg, const std::wstring& path) {
+    FarListInfo list{};
+    list.StructSize = sizeof(list);
+    if (!g_far.SendDlgMessage(dlg, DM_LISTINFO, kFoundList, &list) || list.SelectPos < 0) return;
+    const size_t current = static_cast<size_t>(list.SelectPos);
+
+    View         view;
+    std::wstring dir;
+    bool         listed = false;
+    for (size_t i = 0; i < list.ItemsNumber; ++i) {
+        FarListGetItem get{};
+        get.StructSize = sizeof(get);
+        get.ItemIndex = static_cast<intptr_t>(i);
+        if (!g_far.SendDlgMessage(dlg, DM_LISTGETITEM, kFoundList, &get) || !get.Item.Text || (get.Item.Flags & LIF_SEPARATOR)) continue;
+        const std::wstring text = get.Item.Text;
+        if (text.empty()) continue;
+        if (text.back() == L'\\') {
+            dir = text;
+            continue;
+        }
+        if (!is_image_name(text)) continue;
+        const size_t       column = text.find_last_of(L"\x2502|"); // without columns there is one space before the name
+        const std::wstring name = dir + text.substr(column == std::wstring::npos ? 1 : column + 1);
+        // One in an archive has a second colon, after the archive's name; only Far can take it out.
+        if (name.size() < 4 || name[1] != L':' || name[2] != L'\\' || name.find(L':', 2) != std::wstring::npos || !is_safe_for_osc(name)) continue;
+        if (i == current) {
+            if (lstrcmpiW(name.c_str(), path.c_str()) != 0) break; // the list is not what it is taken for
+            view.at = view.pictures.size();
+            listed = true;
+        }
+        view.pictures.push_back(i);
+        view.found.push_back(name);
+    }
+    if (!listed) { // in an archive, say: this one alone
+        view.at = 0;
+        view.pictures.assign(1, current);
+        view.found.assign(1, path);
+    }
+    view.goal = view.at;
+    if (!run_view(view)) return;
+
+    g_shown.clear(); // the terminal takes it away by itself
+    g_borrowed = Borrowed::Closing;
+    g_borrowed_next = -1;
+    g_borrowed_cursor = view.pictures[view.at];
+    g_borrowed_found = dlg;
+    evaluate_later();
 }
 
 // --- Pictures that are not files: inside an archive, on a server ---
@@ -965,7 +1077,12 @@ bool step_key(const KEY_EVENT_RECORD& key) {
 
 // Far's viewer has loaded a file: opens the view if it is the picture F3 was pressed on.
 bool show_borrowed(intptr_t viewer) {
-    if (g_borrowed != Borrowed::Awaited || g_viewing) return false;
+    static intptr_t last = -1;
+    const bool      opened = viewer != last; // not another file in a viewer that is open (its + and - keys)
+    last = viewer;
+    if (g_viewing) return false;
+    const HANDLE found = opened && g_borrowed == Borrowed::No && g_view_on && !g_modified ? found_dialog() : nullptr;
+    if (g_borrowed != Borrowed::Awaited && !found) return false;
     intptr_t size = g_far.ViewerControl(viewer, VCTL_GETFILENAME, 0, nullptr);
     if (size <= 1) {
         viewer = -1;
@@ -975,6 +1092,11 @@ bool show_borrowed(intptr_t viewer) {
     std::wstring path(static_cast<size_t>(size), L'\0');
     g_far.ViewerControl(viewer, VCTL_GETFILENAME, size, path.data());
     path.resize(static_cast<size_t>(size) - 1);
+    if (found) {
+        if (path.size() < 4 || path[1] != L':' || !is_image_name(path) || !is_safe_for_osc(path)) return false;
+        show_found(found, path);
+        return true;
+    }
     const size_t slash = path.find_last_of(L'\\');
     if (slash == std::wstring::npos || lstrcmpiW(path.c_str() + slash + 1, g_borrowed_name.c_str()) != 0) return false;
     g_borrowed = Borrowed::No;
@@ -988,6 +1110,7 @@ bool show_borrowed(intptr_t viewer) {
         if (g_far.PanelControl(PANEL_ACTIVE, FCTL_GETPANELINFO, 0, &info)) g_borrowed_cursor = info.CurrentItem;
         g_borrowed = Borrowed::Closing;
         g_borrowed_next = -1;
+        g_borrowed_found = nullptr;
         evaluate_later();
         return true;
     }
@@ -1006,6 +1129,16 @@ void close_borrowed() {
         g_borrowed = Borrowed::Closed;
         g_far.ViewerControl(-1, VCTL_QUIT, 0, nullptr);
         evaluate_later(); // called again once Far has the panels on top
+        return;
+    }
+    if (const HANDLE found = g_borrowed_found) { // back in the results: the cursor goes to the picture last looked at
+        g_borrowed = Borrowed::No;
+        g_borrowed_found = nullptr;
+        if (found_dialog() == found) {
+            FarListPos there{sizeof(there), static_cast<intptr_t>(g_borrowed_cursor), -1};
+            g_far.SendDlgMessage(found, DM_LISTSETCURPOS, kFoundList, &there);
+        }
+        evaluate();
         return;
     }
     const intptr_t next = g_stop ? -1 : g_borrowed_next;
@@ -1101,6 +1234,11 @@ intptr_t WINAPI ProcessConsoleInputW(ProcessConsoleInputInfo* info) {
     if (g_stepping && g_borrowed == Borrowed::Awaited && rec.EventType == KEY_EVENT &&
         rec.Event.KeyEvent.wVirtualKeyCode == VK_F3)
         return 0;
+    constexpr DWORD kModifiers = SHIFT_PRESSED | LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED | LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED;
+    if (rec.EventType == KEY_EVENT && rec.Event.KeyEvent.bKeyDown)
+        g_modified = (rec.Event.KeyEvent.dwControlKeyState & kModifiers) != 0;
+    else if (rec.EventType == MOUSE_EVENT && rec.Event.MouseEvent.dwEventFlags != MOUSE_MOVED)
+        g_modified = false; // a click on the [ View ] button of Find File
     if (rec.EventType == KEY_EVENT) { // before the view gets it (DN_INPUT)
         static WORD down = 0;
         const WORD  vk = rec.Event.KeyEvent.wVirtualKeyCode;
@@ -1113,7 +1251,6 @@ intptr_t WINAPI ProcessConsoleInputW(ProcessConsoleInputInfo* info) {
         if (g_stepping && step_key(rec.Event.KeyEvent)) return 1;
     }
     // F3 on a picture is the plugin's: Far never sees the key.
-    constexpr DWORD kModifiers = SHIFT_PRESSED | LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED | LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED;
     if (g_enabled && g_view_on && !g_viewing && rec.EventType == KEY_EVENT && rec.Event.KeyEvent.bKeyDown &&
         rec.Event.KeyEvent.wVirtualKeyCode == VK_F3 && !(rec.Event.KeyEvent.dwControlKeyState & kModifiers) &&
         picture_under_cursor()) {

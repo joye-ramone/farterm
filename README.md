@@ -504,6 +504,12 @@ picture does not take it out again: up to 500 MB of them, the oldest go first,
 in a folder `farterm-kept-...` in `%TEMP%`. One that a killed Far left there is
 removed the next time.
 
+**In the results of Find File** (`Alt+F7`) `F3` shows a picture in the same way,
+and so does the `View` button. The pictures before and after it are those found,
+from all folders, and closing the view goes back to the results, onto the
+picture last shown. There are no marks there, and a picture found inside an
+archive is shown alone.
+
 With `Shift`, `Ctrl` or `Alt` held, `F3` is Far's alone here too.
 
 The view is a dialog of Far's that fills the screen and is black; the picture
