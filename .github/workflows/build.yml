@@ -78,7 +78,9 @@ jobs:
           Copy-Item far/patch "$dir/far-patch" -Recurse
           # The licences of the code farterm.exe is built with.
           New-Item -ItemType Directory -Force "$dir/licenses" | Out-Null
-          foreach ($lib in 'libvterm', 'DirectXTex', 'bcdec', 'ghupdate') { Copy-Item "third_party/$lib/LICENSE" "$dir/licenses/$lib.txt" }
+          foreach ($lib in 'libvterm', 'DirectXTex', 'bcdec', 'lunasvg', 'ghupdate') { Copy-Item "third_party/$lib/LICENSE" "$dir/licenses/$lib.txt" }
+          Copy-Item third_party/lunasvg/plutovg/LICENSE "$dir/licenses/plutovg.txt"
+          Copy-Item third_party/lunasvg/plutovg/source/FTL.TXT "$dir/licenses/FreeType.txt"
           Compress-Archive -Path "$dir/*" -DestinationPath farterm-windows-x64.zip -Force
           $version = (Get-Item out/farterm.exe).VersionInfo.ProductVersion
           "version: $version"

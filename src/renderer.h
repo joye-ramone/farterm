@@ -15,7 +15,7 @@
 #include <vector>
 
 // An image laid over a rectangle of cells. The image is fitted inside the
-// rectangle (never enlarged) and centred, unless `view` says to look closer;
+// rectangle (never enlarged, unless it `grows`) and centred, unless `view` says to look closer;
 // `mask` says which cells it may cover.
 struct OverlayView {
     int            col = 0;
@@ -29,6 +29,7 @@ struct OverlayView {
     uint64_t       pixels_id = 0;    // changes whenever the pixels do
     int            full_width = 0;   // the picture's own size, which `view` is about
     int            full_height = 0;
+    bool           grows = false;    // a drawn picture (SVG): enlarged to fill the rectangle, and never shown as squares
     PictureView    view;
     int            back = 0;         // what shows where the picture is transparent (kBack... in terminal.h)
     const std::wstring* info = nullptr; // a line about the picture, written on the cells from here on if they are blank

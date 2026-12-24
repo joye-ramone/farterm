@@ -10,6 +10,11 @@ namespace {
 constexpr double kDetailPixels = 24e6;
 constexpr double kDetailSide = 8192;
 
+// How much of a picture of w x h pixels can be had within those limits: 1 is all of it.
+double detail_kept(double w, double h) {
+    return std::min({1.0, std::sqrt(kDetailPixels / (w * h)), kDetailSide / w, kDetailSide / h});
+}
+
 constexpr int kMaxAhead = 2; // pictures named with "ahead": the one after and the one before
 
 // The pixels a picture may have to fill its cells.
@@ -103,11 +108,20 @@ void request_decode(App& app, Session& s) {
     int max_w = ov.cols * ov.decode_cell_w;
     int max_h = ov.rows * ov.decode_cell_h;
     if (ov.detail && ov.image && ov.image_for == ov.id) {
-        const double w = ov.image->full_width;
-        const double h = ov.image->full_height;
-        const double keep = std::min({1.0, std::sqrt(kDetailPixels / (w * h)), kDetailSide / w, kDetailSide / h});
-        max_w = std::max(max_w, static_cast<int>(std::ceil(w * keep)));
-        max_h = std::max(max_h, static_cast<int>(std::ceil(h * keep)));
+        double w = ov.image->full_width;
+        double h = ov.image->full_height;
+        if (ov.image->vector) { // has no pixels of its own: drawn anew for the size it is looked at
+            const double scale = view_scale(ov.view, max_w, max_h, ov.image->full_width, ov.image->full_height, true);
+            w *= scale;
+            h *= scale;
+            const double keep = detail_kept(w, h);
+            max_w = std::max(1, static_cast<int>(std::lround(w * keep)));
+            max_h = std::max(1, static_cast<int>(std::lround(h * keep)));
+        } else {
+            const double keep = detail_kept(w, h);
+            max_w = std::max(max_w, static_cast<int>(std::ceil(w * keep)));
+            max_h = std::max(max_h, static_cast<int>(std::ceil(h * keep)));
+        }
     }
     if (AheadPicture* a = find_ahead(ov, ov.path);
         a && s.ahead_id != 0 && a->decode_id == s.ahead_id && a->box.cx == max_w && a->box.cy == max_h) {
@@ -140,6 +154,7 @@ static void apply_view_op(App& app, Session& s, const ImageCommand& cmd) {
     const int   box_h = ov.rows * cell_h;
     const int   pic_w = ov.image->full_width;
     const int   pic_h = ov.image->full_height;
+    const bool  grows = ov.image->vector;
     PictureView v = ov.view;
     switch (cmd.view) {
     case ViewOp::Zoom: {
@@ -149,11 +164,11 @@ static void apply_view_op(App& app, Session& s, const ImageCommand& cmd) {
             px = (cmd.at_col - ov.col + 0.5) * cell_w - box_w / 2.0;
             py = (cmd.at_row - ov.row + 0.5) * cell_h - box_h / 2.0;
         }
-        zoom_view(v, cmd.steps, px, py, box_w, box_h, pic_w, pic_h);
+        zoom_view(v, cmd.steps, px, py, box_w, box_h, pic_w, pic_h, grows);
         break;
     }
     case ViewOp::Fit: v = PictureView{}; break;
-    case ViewOp::RealSize: real_size_view(v, box_w, box_h, pic_w, pic_h); break;
+    case ViewOp::RealSize: real_size_view(v, box_w, box_h, pic_w, pic_h, grows); break;
     case ViewOp::Pan: pan_view(v, cmd.dx * cell_w, cmd.dy * cell_h, box_w, box_h, pic_w, pic_h); break;
     case ViewOp::Back:
     case ViewOp::Leave:
@@ -162,13 +177,16 @@ static void apply_view_op(App& app, Session& s, const ImageCommand& cmd) {
     case ViewOp::None: return;
     }
     if (v.zoom == ov.view.zoom && v.cx == ov.view.cx && v.cy == ov.view.cy) return;
+    const double was = ov.view.zoom;
     ov.view = v;
 
     // Closer than the pixels at hand allow: decode it with its own. Fitted
     // again: with no more than the box needs, and the memory is given back.
     const double have = static_cast<double>(ov.image->width) / pic_w;
-    const bool   wants_detail = v.zoom > 0 && (ov.detail || (have < 1.0 && v.zoom > have * 1.0001));
-    if (wants_detail != ov.detail) {
+    const bool   closer = v.zoom > have * 1.0001;
+    const bool   wants_detail = v.zoom > 0 && (ov.detail || ((have < 1.0 || grows) && closer));
+    // A drawn picture is drawn anew each time it is looked at closer still.
+    if (wants_detail != ov.detail || (grows && wants_detail && closer && v.zoom != was)) {
         ov.detail = wants_detail;
         request_decode(app, s);
     }
@@ -404,6 +422,7 @@ bool overlay_view(Session& s, OverlayView& view, const uint32_t* palette) {
     const bool current = ov.image_for == ov.id && ov.image->full_width > 0 && ov.image->full_height > 0;
     view.full_width = ov.image->full_width > 0 ? ov.image->full_width : ov.image->width;
     view.full_height = ov.image->full_height > 0 ? ov.image->full_height : ov.image->height;
+    view.grows = ov.image->vector;
     view.view = current ? ov.view : PictureView{};
     if (current && ov.info_col >= 0 && ov.info_row >= 0 && ov.info_row < s.term.rows()) {
         ov.info = ov.image->format;

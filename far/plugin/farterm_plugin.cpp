@@ -117,10 +117,12 @@ size_t       g_step_item = 0;      // ...the panel item of the next one
 int          g_ahead = 0;          // ...and how many pictures further the keys pressed meanwhile would go
 bool         g_stop = false;       // ...or that one of them was to close the view
 
-// Formats WIC can open on a stock Windows 11 (some through Store codecs).
+// Formats WIC can open on a stock Windows 11 (some through Store codecs), and the two
+// farterm reads itself: DDS and SVG.
 const wchar_t* const kImageExtensions[] = {
     L".png", L".jpg",  L".jpeg", L".jpe",  L".jfif", L".bmp", L".dib", L".gif", L".tif",
     L".tiff", L".ico", L".webp", L".heic", L".heif", L".avif", L".jxr", L".wdp", L".dds",
+    L".svg",
 };
 
 bool is_image_name(const std::wstring& path) {

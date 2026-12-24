@@ -417,7 +417,7 @@ void Renderer::draw_overlay(const Terminal& term, const OverlayView& ov, POINT o
     const int    box_h = ov.rows * cell_h_;
     const int    pic_w = ov.full_width > 0 ? ov.full_width : ov.width;
     const int    pic_h = ov.full_height > 0 ? ov.full_height : ov.height;
-    const double scale = view_scale(ov.view, box_w, box_h, pic_w, pic_h);
+    const double scale = view_scale(ov.view, box_w, box_h, pic_w, pic_h, ov.grows);
     const int    img_w = std::max(1, static_cast<int>(std::lround(pic_w * scale)));
     const int    img_h = std::max(1, static_cast<int>(std::lround(pic_h * scale)));
     const float  box_x = static_cast<float>(origin.x + ov.col * cell_w_);
@@ -432,7 +432,7 @@ void Renderer::draw_overlay(const Terminal& term, const OverlayView& ov, POINT o
     // smoothed in between; and made smaller with care, where plain smoothing
     // would leave a large photograph gritty.
     const bool exact = img_w == ov.width && img_h == ov.height;
-    const bool squares = img_w >= ov.width * 2;
+    const bool squares = !ov.grows && img_w >= ov.width * 2;
     const auto mode = exact || squares ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> careful;
     if (img_w < ov.width) target_.As(&careful);

@@ -1,6 +1,7 @@
 #include "image.h"
 
 #include "dds.h"
+#include "svg.h"
 #include "upright.h"
 
 #include <objbase.h>
@@ -94,6 +95,11 @@ HANDLE open_ordinary_file(const std::wstring& requested) {
 // which reads three of the formats a DDS file can hold.
 bool is_dds_name(const std::wstring& path) {
     return path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".dds") == 0;
+}
+
+// The same for SVG, which Windows has no codec for.
+bool is_svg_name(const std::wstring& path) {
+    return path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".svg") == 0;
 }
 
 // The whole of an open file, or nothing if it cannot be had.
@@ -192,6 +198,22 @@ bool decode(const Job& job, DecodedImage& out) {
     out.stamp = stamp_of(file);
     if (job.known.written != 0 && job.known == out.stamp) {
         out.unchanged = true;
+        return true;
+    }
+
+    if (is_svg_name(job.path)) { // drawn at the size wanted: nothing is left to scale
+        size_t                           size = 0;
+        const std::unique_ptr<uint8_t[]> data = read_all(file, size);
+        SvgPicture                       svg;
+        if (!data || !decode_svg(data.get(), size, job.max_width, job.max_height, SvgLimits{kMaxSourceSide, kMaxSourcePixels}, svg))
+            return false;
+        out.width = svg.width;
+        out.height = svg.height;
+        out.full_width = svg.full_width;
+        out.full_height = svg.full_height;
+        out.bgra = std::move(svg.bgra);
+        out.format = L"SVG";
+        out.vector = true;
         return true;
     }
 

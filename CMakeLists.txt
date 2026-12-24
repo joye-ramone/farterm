@@ -81,6 +81,38 @@ target_compile_definitions(ddscodecs PUBLIC BCDEC_BC4BC5_PRECISE)
 target_compile_definitions(ddscodecs PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _HAS_EXCEPTIONS=0)
 target_compile_options(ddscodecs PRIVATE /W0 /utf-8 /EHs-c- /GR-)
 
+# --- SVG files: lunasvg and the plutovg it draws with (vendored, with a few
+# changes; see third_party/lunasvg/VERSION.txt).
+set(LUNASVG_DIR ${CMAKE_SOURCE_DIR}/third_party/lunasvg)
+add_library(lunasvg STATIC
+    ${LUNASVG_DIR}/source/graphics.cpp
+    ${LUNASVG_DIR}/source/lunasvg.cpp
+    ${LUNASVG_DIR}/source/svgelement.cpp
+    ${LUNASVG_DIR}/source/svggeometryelement.cpp
+    ${LUNASVG_DIR}/source/svglayoutstate.cpp
+    ${LUNASVG_DIR}/source/svgpaintelement.cpp
+    ${LUNASVG_DIR}/source/svgparser.cpp
+    ${LUNASVG_DIR}/source/svgproperty.cpp
+    ${LUNASVG_DIR}/source/svgrenderstate.cpp
+    ${LUNASVG_DIR}/source/svgtextelement.cpp
+    ${LUNASVG_DIR}/plutovg/source/plutovg-blend.c
+    ${LUNASVG_DIR}/plutovg/source/plutovg-canvas.c
+    ${LUNASVG_DIR}/plutovg/source/plutovg-font.c
+    ${LUNASVG_DIR}/plutovg/source/plutovg-ft-math.c
+    ${LUNASVG_DIR}/plutovg/source/plutovg-ft-raster.c
+    ${LUNASVG_DIR}/plutovg/source/plutovg-ft-stroker.c
+    ${LUNASVG_DIR}/plutovg/source/plutovg-matrix.c
+    ${LUNASVG_DIR}/plutovg/source/plutovg-paint.c
+    ${LUNASVG_DIR}/plutovg/source/plutovg-path.c
+    ${LUNASVG_DIR}/plutovg/source/plutovg-rasterize.c
+    ${LUNASVG_DIR}/plutovg/source/plutovg-surface.c
+)
+target_include_directories(lunasvg SYSTEM PUBLIC ${LUNASVG_DIR}/include ${LUNASVG_DIR}/plutovg/include)
+target_compile_definitions(lunasvg PUBLIC LUNASVG_BUILD_STATIC PLUTOVG_BUILD_STATIC)
+target_compile_definitions(lunasvg PRIVATE LUNASVG_BUILD PLUTOVG_BUILD NOMINMAX WIN32_LEAN_AND_MEAN
+    _CRT_SECURE_NO_WARNINGS _HAS_EXCEPTIONS=0 STBI_MAX_DIMENSIONS=16384)
+target_compile_options(lunasvg PRIVATE /W0 /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/EHs-c-> $<$<COMPILE_LANGUAGE:CXX>:/GR->)
+
 # --- farterm ---
 add_executable(farterm WIN32
     src/main.cpp
@@ -96,6 +128,7 @@ add_executable(farterm WIN32
     src/environment.cpp
     src/image.cpp
     src/dds.cpp
+    src/svg.cpp
     src/terminal.cpp
     src/renderer.cpp
     src/settings.cpp
@@ -114,7 +147,7 @@ target_compile_definitions(farterm PRIVATE
 )
 target_compile_options(farterm PRIVATE /W4 /utf-8 /EHs-c- /GR-)
 target_link_options(farterm PRIVATE /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF)
-target_link_libraries(farterm PRIVATE vterm ddscodecs d2d1 dwrite windowscodecs ole32 uuid user32 gdi32 shell32 dwmapi userenv advapi32)
+target_link_libraries(farterm PRIVATE vterm ddscodecs lunasvg d2d1 dwrite windowscodecs ole32 uuid user32 gdi32 shell32 dwmapi userenv advapi32)
 
 set_target_properties(farterm PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/out"
@@ -137,8 +170,10 @@ if(FARTERM_BUILD_TESTS)
     add_executable(farterm_tests
         tests/unit/term_tests.cpp
         tests/unit/dds_tests.cpp
+        tests/unit/svg_tests.cpp
         src/terminal.cpp
         src/dds.cpp
+        src/svg.cpp
         src/environment.cpp
         src/config.cpp
     )
@@ -147,7 +182,7 @@ if(FARTERM_BUILD_TESTS)
         UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _HAS_EXCEPTIONS=0
     )
     target_compile_options(farterm_tests PRIVATE /W4 /utf-8 /EHs-c- /GR-)
-    target_link_libraries(farterm_tests PRIVATE vterm ddscodecs windowscodecs ole32 uuid userenv advapi32)
+    target_link_libraries(farterm_tests PRIVATE vterm ddscodecs lunasvg windowscodecs ole32 uuid userenv advapi32)
     add_test(NAME terminal COMMAND farterm_tests)
 endif()
 

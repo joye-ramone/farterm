@@ -23,10 +23,11 @@ struct DecodedImage {
     int                  max_width = 0; // ...and the box it was to fit
     int                  max_height = 0;
     FileStamp            stamp;      // the file, when it was read
-    int                  width = 0;  // already scaled down to fit the requested box
+    int                  width = 0;  // already made to fit the requested box
     int                  height = 0;
     int                  full_width = 0; // the picture's own size
     int                  full_height = 0;
+    bool                 vector = false; // drawn, not made of pixels: sharp at any size, so it is enlarged to fill its box
     std::vector<uint8_t> bgra;       // premultiplied BGRA32, width * height * 4
     std::wstring         format;     // what the file is: "JPEG", "DDS BC7"...
     std::wstring         details;    // ...and more about it: "24-bit", "32-bit with alpha, 3 pages"; may be empty
@@ -40,7 +41,7 @@ struct DecodedImage {
 // connection up themselves.
 bool is_allowed_image_path(const std::wstring& path);
 
-// Decodes `path` with WIC on a thread-pool thread, scaled to fit inside
+// Decodes `path` - with WIC, or as DDS or SVG by its name - on a thread-pool thread, scaled to fit inside
 // max_width x max_height, then posts `msg` to `hwnd` with a heap-allocated
 // DecodedImage* in lParam. The receiver owns and deletes it. With a `known`
 // stamp, a file that still has it is not decoded again (`unchanged`).

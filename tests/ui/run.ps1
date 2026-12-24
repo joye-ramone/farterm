@@ -843,6 +843,24 @@ $tests['far: a DDS texture shows, clear where it is transparent'] = {
     if ($orange -lt 5700 -or $orange -gt 7700) { return "the left half of the texture should show and the right half be clear ($orange orange pixels counted, see $WorkDir\fardds_s1.png)" }
 }
 
+# An SVG says it is 24 x 24 but is drawn as large as the view is, and drawn anew when it is looked at closer.
+$tests['far: an SVG fills the view and stays sharp closer up'] = {
+    $farCmd = New-FarSetup 'drawings'
+    if (-not $farCmd) { return 'SKIP: needs -Far and the plugin in out\farterm' }
+    New-Item -ItemType Directory -Force "$WorkDir\drawings" | Out-Null
+    [IO.File]::WriteAllText("$WorkDir\drawings\icon.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#ff8000" d="M0 0H24L0 24z"/></svg>')
+    $ini = New-Ini 'farsvg.ini' @("far = $farCmd") 'far'
+    $t = '{CLIENT:1089:595}{SLEEP:1500}{DOWN}{SLEEP:300}{VK:114}{SLEEP:2000}{SHOT:1}' +   # F3 on icon.svg
+         '{VK:107}{VK:107}{VK:107}{SLEEP:1500}{SHOT:2}' +                                 # + three times
+         '{ESC}{SLEEP:1200}{F10}{SLEEP:600}{ENTER}{SLEEP:800}'
+    $r = Invoke-Drive 'farsvg' $ini $t -StartWaitMs 3000 -StartTitle '} - Far'
+    $script:last = $r
+    $n = 1..2 | ForEach-Object { Get-OrangeCount "$WorkDir\farsvg_s$_.png" }
+    # Every third pixel each way: half of a square as high as the view, some 500 pixels, is about 14000; at its own size it would be 32.
+    if ($n[0] -lt 11000 -or $n[0] -gt 18000) { return "the icon should fill the height of the view ($($n -join ', ') orange pixels counted, see $WorkDir\farsvg_s*.png)" }
+    if ($n[1] -lt $n[0] * 1.2) { return "+ should show it larger ($($n -join ', ') orange pixels counted, see $WorkDir\farsvg_s*.png)" }
+}
+
 # Photographs for the view: p1.jpg is stored lying on its side - upright it is 900 x 1800, red above, blue below -,
 # p2.jpg (green) and p3.jpg (orange) are 48 million pixels each, p4.jpg is magenta.
 function New-Photos {

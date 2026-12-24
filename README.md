@@ -32,7 +32,7 @@ That sets the priorities:
   tabs and the window buttons, the menu and the messages are drawn by farterm
   in one flat style.
 - **Small.** No frameworks; the third-party code is libvterm, for DDS textures
-  a part of DirectXTex and bcdec, and for updates ghupdate.
+  a part of DirectXTex and bcdec, for SVG lunasvg, and for updates ghupdate.
 
 It is developed and tested on Windows 11 with the console host that ships with
 Windows. Windows 10 before 1809 has no ConPTY and cannot run it.
@@ -409,7 +409,7 @@ OSC 9999 ; clr ST
 ```
 
 farterm decodes the file on a worker thread - with WIC, Windows' own codecs, or
-for a `.dds` file with its own decoder (below) - scaled to the cell rectangle,
+for a `.dds` or `.svg` file with a decoder of its own (below) - scaled to the cell rectangle,
 and lays it over those cells. It remembers what was under the
 picture; wherever the program later draws something else there (a dialog, a
 menu, `Ctrl+O`), the picture is cut away, and it returns when the old cells do.
@@ -443,6 +443,23 @@ reads it the way Direct3D programs do:
 
 Not read: ASTC, ETC and PVRTC data in a DDS wrapper, and the Xbox variants.
 
+### SVG drawings
+
+Windows has no codec for SVG, so lunasvg draws a file with the name `.svg`, at
+the size it is shown at. A drawing fills the window or the panel, however small
+it says it is, and is drawn anew when it is looked at closer (up to 24 million
+pixels; closer than that it is smoothed).
+
+- Shapes, gradients, patterns, masks, `<style>` sheets and text are drawn. Text
+  uses the fonts in `C:\Windows\Fonts`, and Arial for a font that is not there.
+- Not drawn: filters (blur, shadows), HTML in `<foreignObject>`, animation and
+  scripts; the `font:` shorthand in styles is passed over (`font-size:` and the
+  others are not). Compressed `.svgz` files are not read.
+- A picture inside the drawing is shown if it is part of the file. Other files or
+  addresses it names are never opened.
+- A file with more than a million elements, or one that takes longer than ten
+  seconds, is not shown.
+
 ### Pictures on F3
 
 With the plugin, `F3` on a picture in a file panel shows it over the whole
@@ -450,14 +467,15 @@ window instead of opening Far's viewer on it. The top row has the number of the
 picture among the folder's and the file's name (and Far's clock). The second
 has the file's size and what the picture is: the format, width × height, bits a
 pixel, and the number of pages, frames or mip levels if there are several. The
-rest is the picture, the whole of it, never enlarged.
+rest is the picture, the whole of it, never enlarged (but for an SVG drawing,
+which fills the window).
 
 | Key | What it does |
 | --- | --- |
 | `PgDn`, `Space` / `PgUp`, `Backspace` | the next / previous picture of the panel, in the panel's order |
 | `Home` / `End` | the first / last one |
 | `+` / `-`, the wheel | closer / back; the wheel keeps the point under the pointer in place |
-| `/` or `1` | real size: a pixel of the picture is a pixel of the screen |
+| `/` or `1` | real size: a pixel of the picture is a pixel of the screen; an SVG drawing has the size its file says |
 | `*` or `0` | the whole picture again |
 | arrows, dragging | move over a picture that is larger than the window |
 | `B` | what shows where the picture is transparent: black, white, grey and white squares |
@@ -467,7 +485,7 @@ rest is the picture, the whole of it, never enlarged.
 Any other file, and `F3` with `Shift`, `Ctrl` or `Alt`, is Far's as before. So
 are files on a network path. The pictures are the kinds Windows itself can open
 (PNG, JPEG, BMP, GIF, TIFF, ICO, and WebP, HEIF, AVIF with their codecs
-installed) and DDS textures; of an animation or a file of several pages, the
+installed), DDS textures and SVG drawings; of an animation or a file of several pages, the
 first picture is shown. A photo that was taken with the camera on its side is
 turned upright, as its file says (the EXIF orientation).
 
@@ -715,8 +733,9 @@ make farterm call on a server of the sender's choosing.
 | `src/settings.cpp` | `farterm.ini` while farterm runs: opening it, reloading it into the open window, saving a tab as a profile. |
 | `src/updates.cpp` | Looking for a newer version and installing it: what is asked and shown. `third_party/ghupdate` does the rest. |
 | `src/boxdraw.cpp` | Box and block characters as rectangles, and the looks of frames. |
-| `src/image.*` | Path checks and decoding on the thread pool: WIC, or `src/dds.*` for a DDS file. |
+| `src/image.*` | Path checks and decoding on the thread pool: WIC, or `src/dds.*` for a DDS file and `src/svg.*` for an SVG. |
 | `src/dds.*` | The DDS decoder: DirectXTex reads the file, bcdec decodes its blocks on every processor. `src/bcdec_impl.cpp` and `src/directxtex_parts.cpp` are what the two need to be built. |
+| `src/svg.*` | SVG files: lunasvg draws them, on a thread of its own, within limits. |
 | `src/config.*` | The ini file. |
 | `src/farterm.rc`, `src/farterm.ico` | The icon and the version information. `tools/make-icon.ps1` draws the icon. |
 | `tests/` | The tests: `unit/` without a window, `ui/` with real windows. |
@@ -726,6 +745,7 @@ make farterm call on a server of the sender's choosing.
 | `third_party/libvterm` | libvterm 0.3.3 with a few fixes, listed in its `VERSION.txt` (MIT licence). |
 | `third_party/DirectXTex` | The part of Microsoft's DirectXTex that reads DDS files, unmodified (MIT licence). |
 | `third_party/bcdec` | bcdec, the block decoder, one header, unmodified (MIT licence or the Unlicense). |
+| `third_party/lunasvg` | lunasvg and plutovg, which draw SVG files, with a few changes, listed in its `VERSION.txt` (MIT licence; plutovg's rasterizer comes from FreeType, under its licence). |
 | `third_party/ghupdate` | ghupdate, which finds, downloads and installs a release from GitHub, unmodified (MIT licence). |
 
 Some points that are not obvious from the code layout:

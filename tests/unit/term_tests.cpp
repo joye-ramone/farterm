@@ -8,6 +8,8 @@
 //   farterm_tests <word>     run the tests whose name contains <word>
 //   farterm_tests --dds-list <file> [box]
 //                            decode the DDS files listed in <file> (dds_tests.cpp)
+//   farterm_tests --svg-list <file> [box] [folder]
+//                            draw the SVG files listed in <file>, into <folder> if given (svg_tests.cpp)
 
 #include "config.h"
 #include "environment.h"
@@ -28,6 +30,9 @@
 // dds_tests.cpp: one group of its checks, each reported through `report`.
 void run_dds_tests(const char* which, void (*report)(bool ok, const char* file, int line, const std::string& what));
 int  run_dds_list(const char* list_path, int box);
+// svg_tests.cpp: the same.
+void run_svg_tests(const char* which, void (*report)(bool ok, const char* file, int line, const std::string& what));
+int  run_svg_list(const char* list_path, int box, const char* folder);
 
 namespace {
 
@@ -800,6 +805,24 @@ void test_picture_view_geometry() {
     CHECK(v.cx == 0.5);
 }
 
+// The same for a picture that is drawn (SVG): an icon of 20 x 10 in a box of 1000 x 600.
+void test_drawn_picture_geometry() {
+    const int   bw = 1000, bh = 600, pw = 20, ph = 10;
+    PictureView v;
+    CHECK(view_scale(v, bw, bh, pw, ph, true) == 50.0); // fills the box
+    zoom_view(v, 1, 0, 0, bw, bh, pw, ph, true);
+    CHECK(v.zoom == 50.0 * kZoomStep);
+    for (int i = 0; i < 100; ++i) zoom_view(v, 1, 0, 0, bw, bh, pw, ph, true);
+    CHECK(v.zoom == 50.0 * kZoomMax);
+    // The size it says it has is a small one, in the middle; a step closer fills the box again.
+    real_size_view(v, bw, bh, pw, ph, true);
+    CHECK(v.zoom == 1.0);
+    zoom_view(v, 1, 0, 0, bw, bh, pw, ph, true);
+    CHECK(v.zoom == 0);
+    // One larger than the box is fitted like any other.
+    CHECK(fit_scale(bw, bh, 4000, 2000, true) == 0.25);
+}
+
 // What Far's plugin says about the history, and that it counts only while the
 // program takes the mouse.
 void test_scroll_hint() {
@@ -1247,6 +1270,10 @@ void test_dds_alpha() { run_dds_tests("alpha", dds_check); }
 void test_dds_blocks() { run_dds_tests("blocks", dds_check); }
 void test_dds_levels() { run_dds_tests("levels", dds_check); }
 void test_dds_bad() { run_dds_tests("bad", dds_check); }
+void test_svg_size() { run_svg_tests("size", dds_check); }
+void test_svg_content() { run_svg_tests("content", dds_check); }
+void test_svg_files() { run_svg_tests("files", dds_check); }
+void test_svg_bad() { run_svg_tests("bad", dds_check); }
 
 struct TestCase {
     const char* name;
@@ -1456,12 +1483,19 @@ const TestCase kTests[] = {
     {"photo orientation", test_photo_orientation},
     {"dds: smaller copies, cubes", test_dds_levels},
     {"dds: damaged files", test_dds_bad},
+    {"svg: size and colour", test_svg_size},
+    {"svg: styles and text", test_svg_content},
+    {"svg: opens no other file", test_svg_files},
+    {"svg: damaged and hostile files", test_svg_bad},
+    {"svg: drawn picture geometry", test_drawn_picture_geometry},
 };
 
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc > 2 && std::strcmp(argv[1], "--dds-list") == 0) return run_dds_list(argv[2], argc > 3 ? std::atoi(argv[3]) : 4096);
+    if (argc > 2 && std::strcmp(argv[1], "--svg-list") == 0)
+        return run_svg_list(argv[2], argc > 3 ? std::atoi(argv[3]) : 1000, argc > 4 ? argv[4] : nullptr);
     const char* filter = argc > 1 ? argv[1] : nullptr;
     int         ran = 0;
     for (const TestCase& test : kTests) {

@@ -1,0 +1,16 @@
+sammycage/lunasvg @ 83c58df8103dc7dca423dfd824992af94d49bed6 (v3.5.0), with the plutovg it carries (v1.3.1)
+
+Only include/, source/ and the licences of the two are here; line ends are LF.
+Changed for farterm, each place marked "farterm:" in the code:
+
+- source/svgelement.cpp, loadImageResource: a picture inside an SVG is only
+  taken from a data: address. The original opens whatever file the SVG names,
+  which may be on somebody's server.
+- include/farterm_limits.h (new), source/svgelement.cpp, source/svgparser.cpp:
+  limits on the number of elements, on nesting and on time.
+- source/svgparser.cpp, source/svgelement.cpp (elementid): <switch>, which the
+  original leaves out with all that is in it - the labels of draw.io's diagrams.
+
+The licence of both is MIT. The rasterizer in plutovg (plutovg-ft-*) comes from
+FreeType, under the FreeType licence: plutovg/source/FTL.TXT. The stb_image and
+stb_truetype headers are in the public domain or MIT, at the user's choice.
